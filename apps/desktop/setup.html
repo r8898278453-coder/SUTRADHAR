@@ -64,6 +64,10 @@
 <p class="hint">Requires a current local baseline and fresh Central preview; one suggestion per observed PC, not an assignment. Dependent and protected tasks require separate review.</p>
 <pre id="masterMatchingStatus" role="status" aria-live="polite">No matching review.</pre>
 <textarea id="masterMatchingReport" rows="7" readonly spellcheck="false" aria-label="Advisory matching report"></textarea>
+<button id="masterScheduleInspect" class="secondary" type="button" disabled>Review admitted task scheduling and recovery</button>
+<p class="hint">Reviews Central tickets, dependencies, reservations and recovery blockers. Candidate suggestions do not claim, assign, execute or retry tasks.</p>
+<pre id="masterScheduleStatus" role="status" aria-live="polite">No admitted task observation.</pre>
+<textarea id="masterScheduleReport" rows="9" readonly spellcheck="false" aria-label="Admitted task schedule review"></textarea>
 <label for="masterCapacityReport">Exact read-only worker capacity report</label>
 <textarea id="masterCapacityReport" rows="7" readonly spellcheck="false"></textarea>
 </details>
