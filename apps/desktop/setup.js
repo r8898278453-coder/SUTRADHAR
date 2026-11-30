@@ -69,6 +69,8 @@ async function loadStatus(){
       clearMasterCapacity('Capacity observation expired or Master changed. Inspect again.');
     if(masterRemoteBaselineReview&&(!approvedReadOnly||!capacityDisplayCurrent(masterRemoteBaselineReview,s.centralReport,Date.now())))
       clearMasterRemoteBaseline('Remote observation expired or Master changed. Inspect again.');
+    if(masterScheduleReview&&(!approvedReadOnly||!capacityDisplayCurrent(masterScheduleReview,s.centralReport,Date.now())))
+      clearMasterSchedule('Schedule observation expired or Master changed. Inspect again.');
     masterAvailable=approvedReadOnly;updateMasterControls();
     get('workerList').disabled=!approvedReadOnly;
     get('workerDetail').disabled=!approvedReadOnly;
@@ -459,7 +461,7 @@ for(const [buttonId,action] of [['workerProviderBegin','BEGIN'],['workerProvider
 // Local form draft only; Central and Electron main independently validate.
 let masterDraft=[],masterReview=null,masterBusy=false,masterAvailable=false,masterRevision=0;
 let masterCatalogAgent=null,masterCatalogItems=[],masterRecovered=false,masterLocalBaseline=null,masterRemoteBaselineReview=null;
-let masterDraftVersion=null,masterBulkReview=null,masterCapacityReview=null;
+let masterDraftVersion=null,masterBulkReview=null,masterCapacityReview=null,masterScheduleReview=null;
 const MASTER_CAPACITY_DISPLAY_MS=60000;
 const masterEditorIds={ticket:'masterTicket',baseline:'masterBaseline',branch:'masterBranch',title:'masterTitle',description:'masterDescription',risk:'masterRisk',scopes:'masterScopes',criteria:'masterCriteria',dependencies:'masterDependencies',contracts:'masterContracts'};
 const masterTaskFields=['masterTicket','masterBaseline','masterBranch','masterTitle','masterDescription','masterScopes','masterCriteria','masterDependencies','masterContracts'];
@@ -474,6 +476,7 @@ function updateMasterControls(){
   get('masterUndo').disabled=masterBusy||!masterDraft.length;
   get('masterCatalog').disabled=masterBusy||!masterAvailable||!masterId(id.agent);
   get('masterCapacityInspect').disabled=masterBusy||masterRecovered||!masterAvailable||!masterId(id.agent)||!masterId(id.project);
+  get('masterScheduleInspect').disabled=get('masterCapacityInspect').disabled;
   get('masterProjectChoice').disabled=masterBusy||masterRecovered||masterCatalogAgent!==id.agent||!masterCatalogItems.length;
   get('masterRecover').disabled=masterBusy||!masterAvailable||!masterId(id.agent);
   get('masterAdd').disabled=masterBusy||masterRecovered||masterDraft.length>=10;
@@ -521,8 +524,11 @@ function capacityDisplayCurrent(saved,receipt,now){
     receipt.recoveryBlocked===false&&receipt.masterAgentId===saved.agent&&receipt.epoch===saved.epoch&&
     Number.isSafeInteger(now)&&now>=saved.receivedAt&&now-saved.receivedAt<MASTER_CAPACITY_DISPLAY_MS);
 }
+function clearMasterSchedule(message='Selection or draft changed. Inspect admitted tasks again.'){
+  masterScheduleReview=null;get('masterScheduleReport').value='';get('masterScheduleStatus').textContent=message;
+}
 function clearMasterCapacity(message='Selection or draft changed. Inspect capacity again.'){
-  masterCapacityReview=null;get('masterCapacityReport').value='';get('masterCapacityStatus').textContent=message;
+  masterCapacityReview=null;clearMasterSchedule(message);get('masterCapacityReport').value='';get('masterCapacityStatus').textContent=message;
   get('masterMatchingReport').value='';get('masterMatchingStatus').textContent=message;
 }
 function invalidateMasterReview({clearDigest=true}={}){
@@ -606,6 +612,42 @@ get('masterMatchingInspect').addEventListener('click',async()=>{
       ' deferred. No assignment, admission, lease or execution authorized. Refresh before manual decisions.';
     get('masterCapacityStatus').textContent='Matching review used a fresh Central capacity snapshot. Inspect capacity separately to view all observed agents.';
   }catch{clearMasterCapacity('Matching review blocked. Verify exact draft, baseline, request ID, Master and capacity.');}
+  finally{masterBusy=false;updateMasterControls();await loadStatus();}
+});
+get('masterScheduleInspect').addEventListener('click',async()=>{
+  updateMasterControls();if(get('masterScheduleInspect').disabled)return;
+  const id=masterIdentity(),revision=masterRevision;
+  clearMasterSchedule('Reading admitted Central tickets and recovery blockers. No task changes.');
+  masterBusy=true;updateMasterControls();
+  try{
+    const r=await api.inspectAdmittedSchedule(id.agent,id.project);
+    if(revision!==masterRevision||JSON.stringify(id)!==JSON.stringify(masterIdentity())||!masterAvailable||masterRecovered)return;
+    if(r?.schema!=='SUTRADHAR_ADMITTED_SCHEDULE_V1'||r.agent_id!==id.agent||r.project_id!==id.project||
+       r.read_only!==true||['automatic_assignment_allowed','automatic_execution_allowed','automatic_recovery_allowed',
+       'remote_freshness_verified','semantic_discovery_verified','task_claimability_verified','hardware_capacity_verified',
+       'provider_capacity_verified'].some(k=>r[k]!==false)||!Number.isSafeInteger(r.epoch)||r.epoch<1||
+       !Number.isSafeInteger(r.observed_at_ms)||r.observed_at_ms<=0||typeof r.truncated!=='boolean'||
+       !Array.isArray(r.items)||r.items.length>100||r.observed_task_count!==r.items.length||
+       new Set(r.items.map(t=>String(t.ticket_id).toLowerCase())).size!==r.items.length||
+       r.items.some(t=>!masterId(t.ticket_id)||!Array.isArray(t.blockers)||!Array.isArray(t.recovery)))
+      throw Error('Invalid scheduling observation');
+    const suggested=r.items.filter(t=>t.candidate_for_manual_review!==null);
+    if(suggested.length!==r.suggested_count||r.deferred_count!==r.items.length-suggested.length||
+       r.recovery_review_count!==r.items.filter(t=>t.recovery.length).length||
+       !Number.isSafeInteger(r.observed_candidate_node_count)||r.observed_candidate_node_count<suggested.length||
+       r.observed_candidate_node_count>100||(r.truncated&&suggested.length)||
+       suggested.some(t=>t.status!=='READY'||t.blockers.length||t.recovery.length||
+         !masterId(t.candidate_for_manual_review?.agent_id)||!masterId(t.candidate_for_manual_review?.node_id))||
+       new Set(suggested.map(t=>t.candidate_for_manual_review.node_id.toLowerCase())).size!==suggested.length||
+       new Set(suggested.map(t=>t.candidate_for_manual_review.agent_id.toLowerCase())).size!==suggested.length)
+      throw Error('Invalid scheduling suggestions');
+    masterScheduleReview={agent:id.agent,project:id.project,epoch:r.epoch,receivedAt:Date.now()};
+    get('masterScheduleReport').value=JSON.stringify(r,null,2);
+    get('masterScheduleStatus').textContent=r.observed_task_count+' admitted unfinished ticket(s), '+r.suggested_count+
+      ' candidate suggestion(s), '+r.deferred_count+' deferred, '+r.recovery_review_count+' recovery review(s). '+
+      (r.truncated?'Incomplete observation; no candidate suggestions. ':'')+
+      'Snapshot only. No assignment, claim, execution or retry authorized. Central time: '+new Date(r.observed_at_ms).toISOString()+'.';
+  }catch{clearMasterSchedule('Scheduling review blocked. Confirm current Master, active project, connection and reconciliation status.');}
   finally{masterBusy=false;updateMasterControls();await loadStatus();}
 });
 get('masterCapacityInspect').addEventListener('click',async()=>{
