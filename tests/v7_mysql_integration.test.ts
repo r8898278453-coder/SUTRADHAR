@@ -688,6 +688,17 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
         if(previousBaselineToken===undefined)delete process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN;
         else process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN=previousBaselineToken;
       }
+      const schedule=()=>a.signed('/v7/tasks/plan-batch/schedule',exactProjectBody);
+      const emptySchedule=await schedule();
+      assert.equal(emptySchedule.code,200,JSON.stringify(emptySchedule.body));
+      assert.equal(emptySchedule.body.observed_task_count,0);
+      assert.equal(emptySchedule.body.automatic_assignment_allowed,false);
+      assert.equal(emptySchedule.body.automatic_recovery_allowed,false);
+      assert.equal((await b.signed('/v7/tasks/plan-batch/schedule',{...exactProjectBody,agent_id:b.agent_id})).code,409);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/schedule',{...exactProjectBody,expected_master_epoch:expected_master_epoch+1})).code,409);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/schedule',{...exactProjectBody,project_id:'project_missing_001'})).code,404);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/schedule',{...exactProjectBody,project_id:project_id.toUpperCase()})).code,404);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/schedule',{...exactProjectBody,assign:true})).code,400);
       const capacity=()=>a.signed('/v7/tasks/plan-batch/capacity',exactProjectBody);
       const emptyCapacity=await capacity();
       assert.equal(emptyCapacity.code,200,JSON.stringify(emptyCapacity.body));
@@ -767,6 +778,31 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
         assert.ok(accepted.every(x=>x.code===200),JSON.stringify(accepted));
         assert.deepEqual(accepted[0].body,accepted[1].body);
         assert.equal(await countTickets(),3);
+        const scheduleBefore=async()=>{
+          const [t]:any=await db.query('SELECT ticket_id,status,version,worker_agent_id FROM v7_tickets WHERE project_id=? ORDER BY ticket_id',[project_id]);
+          const [l]:any=await db.query('SELECT COUNT(*) n FROM v7_leases');
+          const [r]:any=await db.query('SELECT COUNT(*) n FROM v7_reservations');
+          const [e]:any=await db.query('SELECT COUNT(*) n FROM v7_events');
+          return {t,l,r,e};
+        };
+        const beforeSchedule=await scheduleBefore();
+        const admittedSchedule=await schedule();
+        assert.equal(admittedSchedule.code,200,JSON.stringify(admittedSchedule.body));
+        assert.equal(admittedSchedule.body.observed_task_count,3);
+        const items=admittedSchedule.body.items;
+        assert.equal(items.find((t:any)=>t.ticket_id===first.ticket_id).status,'READY');
+        const dependent=items.find((t:any)=>t.ticket_id===second.ticket_id);
+        assert.equal(dependent.dependency_count,1);assert.equal(dependent.outstanding_dependencies,1);
+        assert.ok(dependent.blockers.includes('DEPENDENCY_NOT_DONE'));
+        assert.ok(dependent.blockers.includes('UPSTREAM_BASELINE_REVIEW_REQUIRED'));
+        assert.equal(dependent.candidate_for_manual_review,null);
+        const protectedTask=items.find((t:any)=>t.ticket_id===third.ticket_id);
+        assert.equal(protectedTask.status,'WAITING_AUTHORIZATION');
+        assert.ok(protectedTask.blockers.includes('TASK_NOT_READY'));
+        assert.equal(protectedTask.candidate_for_manual_review,null);
+        assert.equal(admittedSchedule.body.automatic_execution_allowed,false);
+        assert.equal(admittedSchedule.body.task_claimability_verified,false);
+        assert.deepEqual(await scheduleBefore(),beforeSchedule);
         const receiptQuery={agent_id:a.agent_id,project_id,request_id:envelope.request_id,
           preview_sha256:reviewed.body.preview_sha256};
         const historical=await a.signed('/v7/tasks/plan-batch/receipt',receiptQuery);
