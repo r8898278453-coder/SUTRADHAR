@@ -7,8 +7,8 @@ const {safePath,source,LIMITS}=require('./master-ast-parser.cjs');
 const MAX_OCCURRENCES=128,MAX_GROUPS=40;
 const order=(a,b)=>a<b?-1:a>b?1:0;
 const hash=(kind,value)=>crypto.createHash('sha256').update(JSON.stringify([kind,value]),'utf8').digest('hex');
-const name=s=>typeof s==='string'&&s.length<=96&&/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(s);
-const route=s=>typeof s==='string'&&s.length<=200&&/^\/(?:[A-Za-z0-9_-]+|:[A-Za-z_][A-Za-z0-9_]*)(?:\/(?:[A-Za-z0-9_-]+|:[A-Za-z_][A-Za-z0-9_]*))*\/?$/.test(s);
+const name=s=>typeof s==='string'&&s.length<=96&&!/[\r\n]/.test(s)&&/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(s);
+const route=s=>typeof s==='string'&&s.length<=200&&!/[\r\n]/.test(s)&&/^\/(?:[A-Za-z0-9_-]+|:[A-Za-z_][A-Za-z0-9_]*)(?:\/(?:[A-Za-z0-9_-]+|:[A-Za-z_][A-Za-z0-9_]*))*\/?$/.test(s);
 const sqlTable=s=>{
   if(typeof s!=='string'||s.length>4096||/[\0;]|--|\/\*|#/.test(s))return null;
   // Only a single simple leading table, with no joins, subqueries or
@@ -69,14 +69,14 @@ function buildContractReview(tasks,files){
       if(!by.has(key))by.set(key,{kind:hit.kind,fingerprint:hit.fingerprint,users:new Map()});
       const g=by.get(key);
       for(const t of tasks.filter(t=>own(t,f.source_path))){
-        if(!g.users.has(t.ticket_id))g.users.set(t.ticket_id,new Set());
-        g.users.get(t.ticket_id).add(hit.role);
+        if(!g.users.has(t.ticket_id))g.users.set(t.ticket_id,{roles:new Set(),paths:new Set()});
+        const user=g.users.get(t.ticket_id);user.roles.add(hit.role);user.paths.add(f.source_path);
       }
     }
   }
   const all=[...by.values()].filter(g=>g.users.size>1).sort((a,b)=>order(a.kind+'|'+a.fingerprint,b.kind+'|'+b.fingerprint));
   const groups=all.slice(0,MAX_GROUPS).map(g=>({kind:g.kind,fingerprint:g.fingerprint,
-    participants:[...g.users].sort(([a],[b])=>order(a,b)).map(([ticket_id,roles])=>({ticket_id,roles:[...roles].sort(order)})),
+    participants:[...g.users].sort(([a],[b])=>order(a,b)).map(([ticket_id,user])=>({ticket_id,roles:[...user.roles].sort(order),source_paths:[...user.paths].sort(order)})),
     status:'POSSIBLE_SHARED_CONTRACT_REVIEW'}));
   return {schema:'SUTRADHAR_CONTRACT_HINTS_V1',files:rows,groups,groups_truncated:all.length>MAX_GROUPS,
     shared_hint_count:groups.length,unknown_occurrence_count:rows.reduce((n,f)=>n+f.unknown,0),
