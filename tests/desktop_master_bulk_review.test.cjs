@@ -190,10 +190,11 @@ function rendererModel(){
     append(node){this.children.push(node);}});
   const get=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
   const callCount={inspect:0,select:0,confirm:0};
-  let accept=true,inspectReply=null,selectReply=null,capacityReply=null,matchingReply=null,remoteBaselineReply=null;
+  let accept=true,inspectReply=null,selectReply=null,capacityReply=null,matchingReply=null,remoteBaselineReply=null,scheduleReply=null;
   const ctx=vm.createContext({get,TextEncoder,JSON,loadStatus:async()=>{},
     document:{createElement:element},confirm:()=>{callCount.confirm++;return accept;},
-    api:{inspectMasterRemoteBaseline:async()=>typeof remoteBaselineReply==='function'?remoteBaselineReply():remoteBaselineReply,
+    api:{inspectAdmittedSchedule:async()=>typeof scheduleReply==='function'?scheduleReply():scheduleReply,
+      inspectMasterRemoteBaseline:async()=>typeof remoteBaselineReply==='function'?remoteBaselineReply():remoteBaselineReply,
       inspectProjectCapacity:async()=>typeof capacityReply==='function'?capacityReply():capacityReply,
       inspectWorkerMatching:async()=>typeof matchingReply==='function'?matchingReply():matchingReply,
       inspectMasterBulkManifest:async()=>{callCount.inspect++;return typeof inspectReply==='function'?inspectReply():inspectReply;},
@@ -202,7 +203,7 @@ function rendererModel(){
   get('workerAgent').value='agent_alpha';get('masterProject').value='project_alpha';get('masterRequest').value='request_original';
   vm.runInContext("masterAvailable=true;masterLocalBaseline={agent:'agent_alpha',project:'project_alpha',sha:'"+baseline+"'};updateMasterControls();",ctx);
   return {get,callCount,eval:code=>vm.runInContext(code,ctx),
-    setRemoteBaseline:r=>{remoteBaselineReply=r;},setCapacity:r=>{capacityReply=r;},setMatching:r=>{matchingReply=r;},
+    setSchedule:r=>{scheduleReply=r;},setRemoteBaseline:r=>{remoteBaselineReply=r;},setCapacity:r=>{capacityReply=r;},setMatching:r=>{matchingReply=r;},
     setInspect:r=>{inspectReply=r;},setSelect:r=>{selectReply=r;},setConfirm:v=>{accept=v;},
     fire:async(id,event='click')=>{await get(id).listeners[event]();}};
 }
@@ -430,4 +431,37 @@ test('remote renderer ignores delayed report after project selection changed',as
   m.setRemoteBaseline(()=>new Promise(x=>{resolve=x;}));const p=m.fire('masterRemoteBaselineInspect');
   m.get('masterProject').value='project_other';await m.fire('masterProject','input');
   resolve(r);await p;assert.match(m.get('masterRemoteBaselineStatus').textContent,/No independent remote observation/);
+});
+
+const admittedScheduleFixture=()=>({schema:'SUTRADHAR_ADMITTED_SCHEDULE_V1',agent_id:'agent_alpha',project_id:'project_alpha',epoch:2,
+  observed_at_ms:1700000000000,observed_task_count:2,suggested_count:1,deferred_count:1,observed_candidate_node_count:1,
+  truncated:false,recovery_review_count:1,read_only:true,automatic_assignment_allowed:false,automatic_execution_allowed:false,
+  automatic_recovery_allowed:false,remote_freshness_verified:false,semantic_discovery_verified:false,task_claimability_verified:false,
+  hardware_capacity_verified:false,provider_capacity_verified:false,
+  items:[{ticket_id:'ticket_first',status:'READY',version:1,risk:'LOW',dependency_count:0,outstanding_dependencies:0,blockers:[],recovery:[],
+    candidate_for_manual_review:{agent_id:'agent_worker',node_id:'node_worker'}},
+    {ticket_id:'ticket_second',status:'RECONCILIATION_REQUIRED',version:3,risk:'LOW',dependency_count:0,outstanding_dependencies:0,
+      blockers:['TASK_NOT_READY'],recovery:['OWNER_RECONCILIATION_REQUIRED','REMOTE_AND_WORKTREE_OWNER_REVIEW'],candidate_for_manual_review:null}]});
+test('admitted scheduling report is visible without changing draft or admission authority',async()=>{
+  const m=rendererModel(),r=admittedScheduleFixture();m.setSchedule(r);
+  await m.fire('masterScheduleInspect');
+  assert.deepEqual(JSON.parse(m.get('masterScheduleReport').value),r);
+  assert.match(m.get('masterScheduleStatus').textContent,/1 recovery review/);
+  assert.match(m.get('masterScheduleStatus').textContent,/No assignment, claim, execution or retry authorized/);
+  assert.equal(m.get('masterCommit').disabled,true);assert.equal(m.get('masterDigest').value,'');
+  m.get('masterProject').value='project_other';await m.fire('masterProject','input');
+  assert.equal(m.get('masterScheduleReport').value,'');
+});
+for(const patch of [{automatic_assignment_allowed:true},{automatic_execution_allowed:true},{automatic_recovery_allowed:true},
+  {task_claimability_verified:true},{suggested_count:2},{recovery_review_count:0},{truncated:true},{project_id:'other_project'}]){
+  test('admitted scheduling renderer rejects '+Object.keys(patch)[0],async()=>{
+    const m=rendererModel();m.setSchedule({...admittedScheduleFixture(),...patch});await m.fire('masterScheduleInspect');
+    assert.equal(m.get('masterScheduleReport').value,'');assert.match(m.get('masterScheduleStatus').textContent,/blocked/);
+  });
+}
+test('admitted schedule stale async result discarded',async()=>{
+  const m=rendererModel();let resolve;
+  m.setSchedule(()=>new Promise(x=>{resolve=x;}));const p=m.fire('masterScheduleInspect');
+  m.get('masterProject').value='project_other';await m.fire('masterProject','input');
+  resolve(admittedScheduleFixture());await p;assert.equal(m.get('masterScheduleReport').value,'');
 });
