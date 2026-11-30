@@ -60,6 +60,10 @@
 <p class="hint">Inspect the Central snapshot of project agents and blocking reasons. Counts are not dispatch slots, hardware capacity, provider availability or claim permission. The Master and backups remain reserved.</p>
 <button id="masterCapacityInspect" class="secondary" type="button" disabled>Inspect project worker capacity</button>
 <pre id="masterCapacityStatus" role="status" aria-live="polite">No capacity observation.</pre>
+<button id="masterMatchingInspect" class="secondary" type="button" disabled>Review candidate matches for current draft</button>
+<p class="hint">Requires a current local baseline and fresh Central preview; one suggestion per observed PC, not an assignment. Dependent and protected tasks require separate review.</p>
+<pre id="masterMatchingStatus" role="status" aria-live="polite">No matching review.</pre>
+<textarea id="masterMatchingReport" rows="7" readonly spellcheck="false" aria-label="Advisory matching report"></textarea>
 <label for="masterCapacityReport">Exact read-only worker capacity report</label>
 <textarea id="masterCapacityReport" rows="7" readonly spellcheck="false"></textarea>
 </details>
