@@ -704,6 +704,17 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
         const [r]:any=await db.query('SELECT COUNT(*) n FROM v7_tickets WHERE project_id=?',[project_id]);return Number(r[0].n);
       };
       try{
+        const [beforeCapacity]:any=await db.query('SELECT COUNT(*) AS n FROM v7_tickets WHERE project_id=?',[project_id]);
+        const [beforeLeases]:any=await db.query('SELECT COUNT(*) AS n FROM v7_leases');
+        const [beforeEvents]:any=await db.query('SELECT COUNT(*) AS n FROM v7_events');
+        const repeatedCapacity=await capacity();
+        assert.equal(repeatedCapacity.code,200,JSON.stringify(repeatedCapacity.body));
+        const [afterCapacity]:any=await db.query('SELECT COUNT(*) AS n FROM v7_tickets WHERE project_id=?',[project_id]);
+        const [afterLeases]:any=await db.query('SELECT COUNT(*) AS n FROM v7_leases');
+        const [afterEvents]:any=await db.query('SELECT COUNT(*) AS n FROM v7_events');
+        assert.equal(Number(afterCapacity[0].n),Number(beforeCapacity[0].n));
+        assert.equal(Number(afterLeases[0].n),Number(beforeLeases[0].n));
+        assert.equal(Number(afterEvents[0].n),Number(beforeEvents[0].n));
         const aliasProject=await preview({...envelope,project_id:project_id.toUpperCase()});
         assert.equal(aliasProject.code,404,JSON.stringify(aliasProject.body));
         const staleMaster=await b.signed('/v7/tasks/plan-batch/preview',{...envelope,agent_id:b.agent_id});
