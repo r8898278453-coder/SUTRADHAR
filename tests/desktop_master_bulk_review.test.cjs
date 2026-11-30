@@ -190,10 +190,11 @@ function rendererModel(){
     append(node){this.children.push(node);}});
   const get=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
   const callCount={inspect:0,select:0,confirm:0};
-  let accept=true,inspectReply=null,selectReply=null,capacityReply=null,matchingReply=null;
+  let accept=true,inspectReply=null,selectReply=null,capacityReply=null,matchingReply=null,remoteBaselineReply=null;
   const ctx=vm.createContext({get,TextEncoder,JSON,loadStatus:async()=>{},
     document:{createElement:element},confirm:()=>{callCount.confirm++;return accept;},
-    api:{inspectProjectCapacity:async()=>typeof capacityReply==='function'?capacityReply():capacityReply,
+    api:{inspectMasterRemoteBaseline:async()=>typeof remoteBaselineReply==='function'?remoteBaselineReply():remoteBaselineReply,
+      inspectProjectCapacity:async()=>typeof capacityReply==='function'?capacityReply():capacityReply,
       inspectWorkerMatching:async()=>typeof matchingReply==='function'?matchingReply():matchingReply,
       inspectMasterBulkManifest:async()=>{callCount.inspect++;return typeof inspectReply==='function'?inspectReply():inspectReply;},
       selectMasterBulkDraft:async()=>{callCount.select++;return typeof selectReply==='function'?selectReply():selectReply;}}});
@@ -201,7 +202,7 @@ function rendererModel(){
   get('workerAgent').value='agent_alpha';get('masterProject').value='project_alpha';get('masterRequest').value='request_original';
   vm.runInContext("masterAvailable=true;masterLocalBaseline={agent:'agent_alpha',project:'project_alpha',sha:'"+baseline+"'};updateMasterControls();",ctx);
   return {get,callCount,eval:code=>vm.runInContext(code,ctx),
-    setCapacity:r=>{capacityReply=r;},setMatching:r=>{matchingReply=r;},
+    setRemoteBaseline:r=>{remoteBaselineReply=r;},setCapacity:r=>{capacityReply=r;},setMatching:r=>{matchingReply=r;},
     setInspect:r=>{inspectReply=r;},setSelect:r=>{selectReply=r;},setConfirm:v=>{accept=v;},
     fire:async(id,event='click')=>{await get(id).listeners[event]();}};
 }
@@ -393,4 +394,40 @@ test('renderer rejects selected requirement group with changed source-review dig
 test('native bulk reader denies duplicate JSON keys instead of silently replacing declarations',()=>{
   const raw=Buffer.from('{"schema":"other","schema":"SUTRADHAR_BULK_DECLARATIONS_V1","tasks":'+JSON.stringify(tasks(2))+'}');
   assert.throws(()=>parseManifest(raw),/INVALID_JSON_OR_ENCODING/);
+});
+
+function remoteBaselineFixture(m){
+  m.eval("masterLocalBaseline={agent:'agent_alpha',project:'project_alpha',sha:'"+baseline+"',tree:'"+'b'.repeat(40)+"',repository:'owner/repo',baseBranch:'main'};updateMasterControls();");
+  return {schema:'SUTRADHAR_REMOTE_BASELINE_SNAPSHOT_V1',read_only:true,agent_id:'agent_alpha',project_id:'project_alpha',
+    epoch:2,repository:'owner/repo',base_branch:'main',baseline_sha:baseline,tree_sha:'b'.repeat(40),observed_at_ms:1700000000000,
+    remote_snapshot_matches_local:true,baseline_verified:false,upstream_changes_in_baseline_verified:false,
+    automatic_admission_allowed:false,automatic_execution_allowed:false};
+}
+test('renderer remote observation is separate from Central admission consent',async()=>{
+  const m=rendererModel(),r=remoteBaselineFixture(m);m.setRemoteBaseline(r);
+  await m.fire('masterRemoteBaselineInspect');
+  assert.match(m.get('masterRemoteBaselineStatus').textContent,/Snapshot only/);
+  assert.equal(m.get('masterDigest').value,'');assert.equal(m.get('masterReviewed').checked,false);
+  assert.equal(m.get('masterCommit').disabled,true);
+  m.get('masterProject').value='project_other';await m.fire('masterProject','input');
+  assert.match(m.get('masterRemoteBaselineStatus').textContent,/No independent remote observation/);
+  assert.equal(m.get('masterRemoteBaselineInspect').disabled,true);
+});
+for(const patch of [
+  {automatic_admission_allowed:true},{automatic_execution_allowed:true},{baseline_verified:true},
+  {upstream_changes_in_baseline_verified:true},{tree_sha:'d'.repeat(40)},{repository:'other/repo'},
+  {base_branch:'other'},{project_id:'project_other'},{remote_snapshot_matches_local:false}
+]){
+  test('remote renderer denies mismatched '+Object.keys(patch)[0],async()=>{
+    const m=rendererModel(),r=remoteBaselineFixture(m);m.setRemoteBaseline({...r,...patch});
+    await m.fire('masterRemoteBaselineInspect');
+    assert.match(m.get('masterRemoteBaselineStatus').textContent,/unavailable or mismatched/);
+    assert.equal(m.get('masterCommit').disabled,true);
+  });
+}
+test('remote renderer ignores delayed report after project selection changed',async()=>{
+  const m=rendererModel(),r=remoteBaselineFixture(m);let resolve;
+  m.setRemoteBaseline(()=>new Promise(x=>{resolve=x;}));const p=m.fire('masterRemoteBaselineInspect');
+  m.get('masterProject').value='project_other';await m.fire('masterProject','input');
+  resolve(r);await p;assert.match(m.get('masterRemoteBaselineStatus').textContent,/No independent remote observation/);
 });
