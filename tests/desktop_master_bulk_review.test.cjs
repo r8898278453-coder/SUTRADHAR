@@ -350,3 +350,47 @@ test('capacity display rejects expired, future, stale or mismatched heartbeat ep
   for(const patch of [{epoch:3},{epoch:null},{phase:'RECOVERING'},{recoveryBlocked:true},{acknowledgedNow:false},{masterAgentId:'agent_other'}])
     assert.equal(current({...good,...patch},1001),false);
 });
+
+function requirementFixture(n=2){
+  return {schema:'SUTRADHAR_REQUIREMENTS_V1',plan_namespace:'desktop_review',baseline_sha:baseline,
+    requirements:[{requirement_id:'req_inventory',title:'Synthetic private requirement',
+      criteria:[{criterion_id:'accept',text:'Synthetic private criterion'}],depends_on_requirements:[],
+      units:Array.from({length:n},(_,i)=>({unit_id:'unit_'+i,title:'Unit '+i,description:'Synthetic private implementation',
+        risk:'LOW',write_scopes:['src/unit_'+i+'.ts'],criterion_ids:['accept'],depends_on_units:[],
+        external_ticket_ids:[],contract_keys:[]}))}]};
+}
+test('renderer reviews requirement trace and loads exact generated draft only',async()=>{
+  const m=rendererModel(),raw=Buffer.from(JSON.stringify(requirementFixture(50))),r=review(raw);
+  m.setInspect(r);m.setSelect(select(raw,r));
+  await m.fire('masterBulkInspect');
+  assert.match(m.get('masterBulkStatus').textContent,/1 requirements \/ 1 linked criteria/);
+  assert.match(m.get('masterBulkStatus').textContent,/50 declared tasks/);
+  assert.equal(m.get('masterBulkReport').value.includes('Synthetic private criterion'),false);
+  m.get('masterBulkGroup').value='review_001';await m.fire('masterBulkGroup','change');
+  await m.fire('masterBulkImport');
+  assert.deepEqual(JSON.parse(m.get('masterDraft').value).map(t=>t.ticket_id),r.review_groups[0].ticket_ids);
+  assert.equal(m.get('masterRequest').value,'');assert.equal(m.get('masterCommit').disabled,true);
+});
+for(const patch of [
+  {declared_criterion_coverage_complete:false},{requirement_semantics_verified:true},
+  {criteria_quality_verified:true},{source_scope_verified:true},{secret_scan_verified:true},
+  {review_sha256:'invalid'},{trace:[]}
+]){
+  test('renderer rejects invalid requirement trace '+Object.keys(patch)[0],async()=>{
+    const m=rendererModel(),r=review(Buffer.from(JSON.stringify(requirementFixture())));
+    m.setInspect({...r,requirements_review:{...r.requirements_review,...patch}});
+    await m.fire('masterBulkInspect');
+    assert.equal(m.get('masterBulkReport').value,'');assert.equal(m.get('masterBulkImport').disabled,true);
+  });
+}
+test('renderer rejects selected requirement group with changed source-review digest',async()=>{
+  const m=rendererModel(),raw=Buffer.from(JSON.stringify(requirementFixture())),r=review(raw);
+  m.setInspect(r);m.setSelect({...select(raw,r),requirements_review_sha256:'f'.repeat(64)});
+  await m.fire('masterBulkInspect');m.get('masterBulkGroup').value='review_001';
+  await m.fire('masterBulkImport');
+  assert.equal(m.get('masterDraft').value,'');assert.equal(m.get('masterRequest').value,'request_original');
+});
+test('native bulk reader denies duplicate JSON keys instead of silently replacing declarations',()=>{
+  const raw=Buffer.from('{"schema":"other","schema":"SUTRADHAR_BULK_DECLARATIONS_V1","tasks":'+JSON.stringify(tasks(2))+'}');
+  assert.throws(()=>parseManifest(raw),/INVALID_JSON_OR_ENCODING/);
+});
