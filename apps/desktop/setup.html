@@ -71,6 +71,9 @@
 <label for="masterTicket">Task ID</label><input id="masterTicket" maxlength="100" autocomplete="off">
 <button id="masterBaselineInspect" class="secondary" type="button" disabled>Inspect trusted local Git checkout (no network)</button>
 <p id="masterBaselineStatus" class="hint" role="status" aria-live="polite">Local tracking ref not inspected. Remote freshness and upstream changes are not verified.</p>
+<button id="masterRemoteBaselineInspect" class="secondary" type="button" disabled>Compare local baseline with GitHub via Central</button>
+<p class="hint">Explicit read-only network request using the Owner-configured Central repository read credential. Does not fetch local Git, authorize admission or prove upstream changes.</p>
+<pre id="masterRemoteBaselineStatus" role="status" aria-live="polite">No independent remote observation.</pre>
 <details>
 <summary>Review local requirements or bulk backlog (2–100 tasks)</summary>
 <p class="hint">Select the current project and inspect its local Git checkout first. Choose a trusted requirements or declarations JSON file. Requirements must contain explicitly authored work units and acceptance-criterion links; no AI decomposition is inferred. The review does not admit tasks, verify remote freshness, or authorize parallel work. Do not include credentials or provider secrets.</p>
