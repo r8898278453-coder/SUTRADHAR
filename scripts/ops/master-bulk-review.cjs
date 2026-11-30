@@ -2,13 +2,13 @@
 // Developer-only bulk advisory planner. Input is a trusted local JSON file
 // streamed through stdin; never accept a remote URL or invoke Git/provider.
 const fs=require('node:fs');
-const {TextDecoder}=require('node:util');
+const {decodePlanningJson}=require('../../apps/desktop/planning-json.cjs');
 const {analyzeBulkPlanningDraft,extractBulkReviewGroup}=require('../../apps/desktop/worker-claim.cjs');
 const MAX=524288;
 function parseBulkInput(raw,selection=null){
   if(!Buffer.isBuffer(raw)||raw.length<1||raw.length>MAX)throw Error('BULK_INPUT_SIZE');
   let data;
-  try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}
+  try{data=decodePlanningJson(raw,MAX);}
   catch{throw Error('BULK_INPUT_INVALID_JSON_OR_ENCODING');}
   if(!data||Array.isArray(data)||Object.keys(data).sort().join('|')!=='schema|tasks'||
     data.schema!=='SUTRADHAR_BULK_DECLARATIONS_V1')throw Error('BULK_INPUT_SCHEMA');
