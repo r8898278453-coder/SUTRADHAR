@@ -16,6 +16,7 @@ function summarizeCentralReceipt(detail,nodeId,agentRunning,nowMs=Date.now(),sta
     errorCode:typeof detail.error_code==='string'?detail.error_code.slice(0,100):null,
     phase:typeof detail.phase==='string'?detail.phase.slice(0,80):null,
     masterAgentId:typeof detail.master_agent_id==='string'?detail.master_agent_id:null,
+    epoch:Number.isSafeInteger(detail.epoch)&&detail.epoch>0?detail.epoch:null,
     recoveryBlocked:detail.connection==='RECOVERY_BLOCKED',
     stale:Boolean(Number.isFinite(timestamp)&&!recent)
   };
