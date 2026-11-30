@@ -833,10 +833,17 @@ get('masterSourceHints').addEventListener('click',async()=>{
        r.provider_sent!==false||r.source_contents_returned!==false||!Array.isArray(r.hints)||!Array.isArray(r.ast_files)||
        r.source_order_review?.declared_edges_changed!==false||r.source_order_review?.automatic_admission_allowed!==false||
        r.source_order_review?.automatic_execution_allowed!==false||r.source_order_review?.semantic_discovery_verified!==false||
-       !Array.isArray(r.source_order_review?.source_order_comparisons)||!Array.isArray(r.source_order_review?.shared_dependency_reviews))
+       !Array.isArray(r.source_order_review?.source_order_comparisons)||!Array.isArray(r.source_order_review?.shared_dependency_reviews)||
+       r.contract_review?.schema!=='SUTRADHAR_CONTRACT_HINTS_V1'||r.contract_review?.literal_values_returned!==false||
+       r.contract_review?.source_contents_returned!==false||r.contract_review?.contract_keys_generated!==false||
+       r.contract_review?.declared_edges_changed!==false||r.contract_review?.semantic_discovery_verified!==false||
+       r.contract_review?.type_resolution_verified!==false||r.contract_review?.automatic_admission_allowed!==false||
+       r.contract_review?.automatic_execution_allowed!==false||r.contract_review?.provider_sent!==false||
+       !Array.isArray(r.contract_review?.groups)||r.contract_review.groups.length>40||
+       r.contract_review.shared_hint_count!==r.contract_review.groups.length)
       throw Error('Invalid source hint report');
     output.textContent='ADVISORY REVIEW ONLY — declared dependency waves, review groups and bounded AST syntax hints are not execution permission. External dependencies, worker availability and semantic independence are unverified.\n'+
-      'Source-order review questions: '+r.source_order_review.source_order_review_count+'; shared dependency reviews: '+r.source_order_review.shared_dependency_review_count+'; unresolved references: '+r.ast_unknown_reference_count+'. No declared edges changed.\n'+JSON.stringify(r,null,2);
+      'Source-order review questions: '+r.source_order_review.source_order_review_count+'; shared dependency reviews: '+r.source_order_review.shared_dependency_review_count+'; unresolved references: '+r.ast_unknown_reference_count+'; possible shared contract hints: '+r.contract_review.shared_hint_count+'. No declared edges or contract keys changed.\n'+JSON.stringify(r,null,2);
   }catch(error){output.textContent='Source hint inspection blocked: '+String(error?.message||error);}
   finally{masterBusy=false;updateMasterControls();await loadStatus();}
 });
