@@ -51,6 +51,7 @@ const {inspectWorkerTasks,compactWorkerContext}=require('./worker-inspection.cjs
 const {claimApprovedTask,resumeApprovedTask,recordProviderAttempt,previewMasterBatch,commitMasterBatch,inspectMasterBatchReceipt,listMasterProjects,lookupMasterProject,inspectMasterBaseline,requireMasterBaseline,inspectMasterSourceHints,analyzeMasterPlanningDraft,compareMasterAstHints,buildMasterPlanningContext,createMasterDraftStore,createMasterBatchJournal}=require('./worker-claim.cjs');
 const {readBulkManifest,reviewBulkManifest,selectBulkDraft}=require('./master-bulk-desktop.cjs');
 const {inspectProjectCapacity,buildWorkerMatchingReview}=require('./master-capacity.cjs');
+const {inspectMasterRemoteBaseline}=require('./master-remote-baseline.cjs');
 const {progressWorkerTask}=require('./worker-progress.cjs');
 const {submitWorkerCandidate}=require('./worker-submit.cjs');
 const {exportCandidateHandoff,inspectQAHandoff}=require('./qa-handoff.cjs');
@@ -697,6 +698,24 @@ app.whenReady().then(()=>{
       throw Error('MASTER_BASELINE_PROJECT_OR_EPOCH_CHANGED');
     return inspectMasterBaseline({repoDir:saved.repoDir,project:fresh.project});
   }
+  ipcMain.handle('sutradhar:inspectMasterRemoteBaseline',async(event,agentId,projectId)=>{
+    verifySender(event);
+    const origin=approvedWorkerOperator(agentId,projectId),baseline=masterBaselineReview;
+    workerClaimBusy=true;
+    const guard=()=>{
+      verifySender(event);
+      if(approvedWorkerOperator(agentId,projectId,true)!==origin||masterJournal().pending()||
+         masterBaselineReview!==baseline)throw Error('MASTER_REMOTE_BASELINE_LOCAL_FENCED');
+    };
+    try{
+      const before=await bulkBaselineCurrent(baseline,{origin,agentId,projectId,guard});
+      if(JSON.stringify(before)!==JSON.stringify(baseline.observed))throw Error('MASTER_BASELINE_CHANGED');
+      const result=await inspectMasterRemoteBaseline({origin,agentId,epoch:baseline.epoch,observed:before,signer,guard});
+      const after=await bulkBaselineCurrent(baseline,{origin,agentId,projectId,guard});
+      if(JSON.stringify(before)!==JSON.stringify(after))throw Error('MASTER_BASELINE_CHANGED');
+      guard();return result;
+    }finally{workerClaimBusy=false;}
+  });
   ipcMain.handle('sutradhar:inspectMasterBulkManifest',async(event,agentId,projectId)=>{
     verifySender(event);
     const origin=approvedWorkerOperator(agentId,projectId),baseline=masterBaselineReview;
