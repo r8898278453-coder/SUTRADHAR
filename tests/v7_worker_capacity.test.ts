@@ -82,3 +82,84 @@ test('signed capacity client uses fixed read-only routes and no credentials',asy
     ['https://central.example.com/v7/cluster/state','GET','omit','error'],
     ['https://central.example.com/v7/tasks/plan-batch/capacity','POST','omit','error']]);
 });
+
+const {buildWorkerMatchingReview}=require('../apps/desktop/master-capacity.cjs');
+const baseline='a'.repeat(40);
+const makeTask=(n:number,patch:any={})=>({ticket_id:'ticket_match_'+n,baseline_sha:baseline,
+  branch_name:'ai/match_'+n,title:'Match task '+n,description:'Review matching '+n,risk:'LOW',
+  write_scopes:['src/match_'+n+'.ts'],acceptance_criteria:['verify '+n],dependencies:[],contract_keys:[],...patch});
+const prepare=(tasks:any[],pending:string[]=[])=>({
+  body:{agent_id:master,project_id:projectId,request_id:'request_match',expected_master_epoch:epoch,tasks},
+  review:{project_id:projectId,request_id:'request_match',epoch,preview_sha256:'b'.repeat(64),
+    plan_order:tasks.map(t=>t.ticket_id),tickets:tasks.map(t=>({ticket_id:t.ticket_id,version:1,
+      status:pending.includes(t.ticket_id)?'WAITING_AUTHORIZATION':'READY',owner_approval_required:pending.includes(t.ticket_id)})),
+    automatic_execution_allowed:false,semantic_discovery_verified:false,baseline_verified:false}
+});
+const pool=(n:number)=>Array.from({length:n},(_,i)=>row({agent_id:'agent_match_'+String(i).padStart(3,'0'),node_id:'node_match_'+i}));
+const matching=(tasks:any[],workers:any[],pending:string[]=[])=>buildWorkerMatchingReview({
+  prepared:prepare(tasks,pending),capacity:response(workers),baselineSha:baseline});
+for(const taskCount of [2,3,5,8,10])for(const workerCount of [0,1,2,5,10]){
+  test('matching bounded distinct PC review '+taskCount+' tasks '+workerCount+' PCs',()=>{
+    const tasks=Array.from({length:taskCount},(_,i)=>makeTask(i));
+    const result=matching(tasks,pool(workerCount));
+    assert.equal(result.suggested_count,Math.min(taskCount,workerCount));
+    assert.equal(result.deferred_count,taskCount-result.suggested_count);
+    assert.equal(result.automatic_assignment_allowed,false);
+    assert.equal(result.automatic_admission_allowed,false);
+    assert.equal(result.automatic_execution_allowed,false);
+    assert.equal(result.task_claimability_verified,false);
+    assert.equal(result.semantic_discovery_verified,false);
+    const matches=result.items.filter((t:any)=>t.candidate_for_manual_review);
+    assert.equal(new Set(matches.map((t:any)=>t.candidate_for_manual_review.node_id)).size,matches.length);
+    assert.ok(result.items.filter((t:any)=>!t.candidate_for_manual_review).every((t:any)=>t.blockers.includes('NO_UNUSED_OBSERVED_CANDIDATE_PC')));
+    assert.equal(JSON.stringify(result).includes('Review matching'),false);
+  });
+}
+test('matching excludes duplicate physical-node suggestions and observed leadership PC',()=>{
+  const workers=[row({agent_id:master,node_id:'node_reserved'}),
+    row({agent_id:'agent_sibling',node_id:'node_reserved'}),
+    row({agent_id:'agent_first',node_id:'node_shared'}),
+    row({agent_id:'agent_second',node_id:'NODE_SHARED'}),row({agent_id:'agent_third',node_id:'node_other'})];
+  const result=matching([makeTask(0),makeTask(1),makeTask(2)],workers);
+  assert.equal(result.suggested_count,2);
+  assert.deepEqual(result.items.map((t:any)=>t.candidate_for_manual_review?.agent_id??null),['agent_first','agent_third',null]);
+  assert.equal(result.leadership_node_isolation_verified,false);
+});
+for(const [name,patch,pending,reason] of [
+  ['high',{risk:'HIGH'},[],'OWNER_OR_PROTECTED_REVIEW_REQUIRED'],
+  ['core',{risk:'CORE'},[],'OWNER_OR_PROTECTED_REVIEW_REQUIRED'],
+  ['contract',{contract_keys:['api:shared']},[],'OWNER_OR_PROTECTED_REVIEW_REQUIRED'],
+  ['central approval',{},['ticket_match_0'],'OWNER_OR_PROTECTED_REVIEW_REQUIRED'],
+  ['external dependency',{dependencies:['ticket_external']},[],'DEPENDENCY_OR_UPSTREAM_BASELINE_REVIEW_REQUIRED'],
+  ['internal dependency',{dependencies:['ticket_match_1']},[],'DEPENDENCY_OR_UPSTREAM_BASELINE_REVIEW_REQUIRED'],
+  ['path conflict',{write_scopes:['src/match_1.ts']},[],'UNRESOLVED_DECLARED_CONFLICT']
+] as const){
+  test('matching defers '+name,()=>{
+    const r=matching([makeTask(0,patch),makeTask(1)],pool(3),[...pending]);
+    assert.equal(r.items[0].candidate_for_manual_review,null);assert.ok(r.items[0].blockers.includes(reason));
+    if(name==='path conflict')assert.equal(r.suggested_count,0);
+  });
+}
+test('truncated capacity never yields matching suggestions',()=>{
+  const r=matching([makeTask(0),makeTask(1)],pool(101));
+  assert.equal(r.suggested_count,0);assert.equal(r.capacity_truncated,true);
+  assert.ok(r.items.every((t:any)=>t.blockers.includes('CAPACITY_SNAPSHOT_TRUNCATED')));
+});
+test('matching deterministic with unordered worker report',()=>{
+  const tasks=[makeTask(0),makeTask(1)],workers=pool(3);
+  assert.deepEqual(matching(tasks,workers).items,matching(tasks,[...workers].reverse()).items);
+});
+for(const [field,value] of Object.entries({epoch:epoch+1,project_id:'project_other',request_id:'request_other',
+  preview_sha256:'bad',automatic_execution_allowed:true,semantic_discovery_verified:true,baseline_verified:true,
+  plan_order:['ticket_match_0','ticket_match_0'],tickets:[]})){
+  test('matching rejects preview mismatch '+field,()=>{
+    const prepared=prepare([makeTask(0),makeTask(1)]);
+    Object.assign(prepared.review,{[field]:value});
+    assert.throws(()=>buildWorkerMatchingReview({prepared,capacity:response(pool(2)),baselineSha:baseline}),/MATCHING_REVIEW_INVALID/);
+  });
+}
+test('matching rejects baseline mismatch and wrong capacity epoch',()=>{
+  const prepared=prepare([makeTask(0),makeTask(1)]);
+  assert.throws(()=>buildWorkerMatchingReview({prepared,capacity:response(pool(2)),baselineSha:'c'.repeat(40)}),/MATCHING_REVIEW_INVALID/);
+  assert.throws(()=>buildWorkerMatchingReview({prepared,capacity:{...response(pool(2)),epoch:epoch+1},baselineSha:baseline}),/CAPACITY_RESPONSE_INVALID/);
+});
