@@ -46,6 +46,8 @@
       "worker-inspection.cjs",
       "worker-claim.cjs",
       "master-bulk-desktop.cjs",
+      "master-requirements.cjs",
+      "planning-json.cjs",
       "master-ast-parser.cjs",
       "master-capacity.cjs",
       "worker-progress.cjs",
