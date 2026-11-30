@@ -1,0 +1,99 @@
+{
+  "schema": "SUTRADHAR_REQUIREMENTS_V1",
+  "plan_namespace": "example_inventory",
+  "baseline_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "requirements": [
+    {
+      "requirement_id": "inventory",
+      "title": "Inventory implementation",
+      "criteria": [
+        {
+          "criterion_id": "read",
+          "text": "The inventory reader returns the reviewed item shape."
+        },
+        {
+          "criterion_id": "errors",
+          "text": "Invalid inventory input is rejected by reviewed tests."
+        }
+      ],
+      "depends_on_requirements": [],
+      "units": [
+        {
+          "unit_id": "reader",
+          "title": "Implement inventory reader",
+          "description": "Implement the reviewed inventory reader in the declared path.",
+          "risk": "LOW",
+          "write_scopes": [
+            "src/inventory-reader.ts"
+          ],
+          "criterion_ids": [
+            "read"
+          ],
+          "depends_on_units": [],
+          "external_ticket_ids": [],
+          "contract_keys": []
+        },
+        {
+          "unit_id": "validation",
+          "title": "Add inventory validation",
+          "description": "Implement the reviewed input validation in the declared path.",
+          "risk": "LOW",
+          "write_scopes": [
+            "src/inventory-validation.ts"
+          ],
+          "criterion_ids": [
+            "errors"
+          ],
+          "depends_on_units": [],
+          "external_ticket_ids": [],
+          "contract_keys": []
+        }
+      ]
+    },
+    {
+      "requirement_id": "inventory_tests",
+      "title": "Inventory integration tests",
+      "criteria": [
+        {
+          "criterion_id": "integration",
+          "text": "Reviewed integration tests demonstrate inventory behavior after upstream changes are independently verified."
+        }
+      ],
+      "depends_on_requirements": [
+        "inventory"
+      ],
+      "units": [
+        {
+          "unit_id": "reader_test",
+          "title": "Test inventory reader",
+          "description": "Add reviewed reader integration tests after the upstream baseline is checked.",
+          "risk": "LOW",
+          "write_scopes": [
+            "tests/inventory-reader.test.ts"
+          ],
+          "criterion_ids": [
+            "integration"
+          ],
+          "depends_on_units": [],
+          "external_ticket_ids": [],
+          "contract_keys": []
+        },
+        {
+          "unit_id": "validation_test",
+          "title": "Test inventory validation",
+          "description": "Add reviewed validation integration tests after the upstream baseline is checked.",
+          "risk": "LOW",
+          "write_scopes": [
+            "tests/inventory-validation.test.ts"
+          ],
+          "criterion_ids": [
+            "integration"
+          ],
+          "depends_on_units": [],
+          "external_ticket_ids": [],
+          "contract_keys": []
+        }
+      ]
+    }
+  ]
+}
