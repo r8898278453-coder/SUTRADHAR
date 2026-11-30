@@ -55,6 +55,14 @@
 <button id="masterCatalog" class="secondary" type="button" disabled>Load active projects (current Master only)</button>
 <label for="masterProjectChoice">Choose a project by name, repository and base branch</label><select id="masterProjectChoice" disabled><option value="">Load active projects first</option></select>
 <label for="masterProject">Existing exact project ID</label><input id="masterProject" maxlength="100" autocomplete="off" spellcheck="false">
+<details>
+<summary>Current project worker capacity (advisory)</summary>
+<p class="hint">Inspect the Central snapshot of project agents and blocking reasons. Counts are not dispatch slots, hardware capacity, provider availability or claim permission. The Master and backups remain reserved.</p>
+<button id="masterCapacityInspect" class="secondary" type="button" disabled>Inspect project worker capacity</button>
+<pre id="masterCapacityStatus" role="status" aria-live="polite">No capacity observation.</pre>
+<label for="masterCapacityReport">Exact read-only worker capacity report</label>
+<textarea id="masterCapacityReport" rows="7" readonly spellcheck="false"></textarea>
+</details>
 <label for="masterRequest">Unique batch request ID</label><input id="masterRequest" maxlength="100" autocomplete="off" spellcheck="false">
 <label for="masterTicket">Task ID</label><input id="masterTicket" maxlength="100" autocomplete="off">
 <button id="masterBaselineInspect" class="secondary" type="button" disabled>Inspect trusted local Git checkout (no network)</button>
