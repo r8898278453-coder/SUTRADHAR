@@ -13,6 +13,7 @@ import type {PoolConnection} from 'mysql2/promise';
 import {verifyGitHubMergeEvidence} from '../github_merge_verifier.ts';
 import {createVerifiedDraftPr,inspectVerifiedDraftPr} from '../github_pr_creator.ts';
 import {inspectGitRemote} from './git_remote.ts';
+import {inspectRemoteBaseline} from './remote_baseline.ts';
 import {inspectGithubPrReview} from './pr_review.ts';
 import {chooseLeader,chooseBackups,firstElectionOpen,ID_RE,SHA_RE,safeScope,scopesOverlap,digest,validTaskBranch,isProtectedScope,parseContractKeys,contractReservationConflicts,orderTaskBatch} from './rules.ts';
 import {checkMaintenanceIntent,checkDrainStart} from './maintenance.ts';
@@ -1814,6 +1815,40 @@ app.post('/v7/tasks/plan-batch/project',jsonRoute(async req=>{
 }));
 // Project-scoped, bounded advisory capacity snapshot. No task mutations,
 // assignments, provider calls or election. Authentication still records nonce.
+// Explicit current-Master remote observation, not an admission gate.
+// Owner configures a separate read-only repository credential. Never hold a
+// DB transaction across GitHub requests; recheck authority and project version.
+app.post('/v7/tasks/plan-batch/remote-baseline',jsonRoute(async req=>{
+  const node=await nodeAuth(req),d=req.body;
+  if(!d||typeof d!=='object'||Array.isArray(d)||
+    Object.keys(d).sort().join('|')!=='agent_id|baseline_sha|expected_master_epoch|project_id|tree_sha'||
+    !Number.isSafeInteger(d.expected_master_epoch)||d.expected_master_epoch<1||
+    typeof d.baseline_sha!=='string'||d.baseline_sha.length!==40||!SHA_RE.test(d.baseline_sha)||
+    typeof d.tree_sha!=='string'||d.tree_sha.length!==40||!SHA_RE.test(d.tree_sha))
+    return fault('REMOTE_BASELINE_INPUT_INVALID',400);
+  const agentId=requireId(d.agent_id),projectId=requireId(d.project_id);
+  const current=()=>transaction(async c=>{
+    await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
+    const p=await one(c,'SELECT project_id,repository,base_branch,version FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[projectId]);
+    if(!p||p.project_id!==projectId)return fault('PROJECT_NOT_FOUND',404);
+    const observed_at_ms=await dbNow(c);
+    return {project:{project_id:p.project_id,repository:p.repository,base_branch:p.base_branch,version:String(p.version)},observed_at_ms};
+  });
+  const before=await current();
+  const token=process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN||'';
+  const proof=await inspectRemoteBaseline({repo:before.project.repository,baseBranch:before.project.base_branch,
+    baseline:d.baseline_sha,tree:d.tree_sha,token});
+  const after=await current();
+  if(JSON.stringify(before.project)!==JSON.stringify(after.project))return fault('REMOTE_BASELINE_PROJECT_CHANGED',409);
+  if(!proof.matched)return fault(proof.error_code,proof.error_code==='REMOTE_BASELINE_NOT_CONFIGURED'?503:409);
+  if(after.observed_at_ms<before.observed_at_ms||after.observed_at_ms-before.observed_at_ms>60000)
+    return fault('REMOTE_BASELINE_OBSERVATION_EXPIRED',409);
+  return {schema:'SUTRADHAR_REMOTE_BASELINE_SNAPSHOT_V1',read_only:true,agent_id:agentId,project_id:projectId,
+    epoch:d.expected_master_epoch,repository:after.project.repository,base_branch:after.project.base_branch,
+    baseline_sha:proof.commit_sha,tree_sha:proof.tree_sha,observed_at_ms:after.observed_at_ms,
+    remote_snapshot_matches_local:true,baseline_verified:false,upstream_changes_in_baseline_verified:false,
+    automatic_admission_allowed:false,automatic_execution_allowed:false};
+}));
 app.post('/v7/tasks/plan-batch/capacity',jsonRoute(async req=>{
   const node=await nodeAuth(req),d=req.body;
   if(!d||typeof d!=='object'||Array.isArray(d)||
