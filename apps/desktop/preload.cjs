@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('sutradharDesktop',Object.freeze({
   inspectWorkerTasks:(agentId,ticketId=null)=>ipcRenderer.invoke('sutradhar:inspectWorkerTasks',agentId,ticketId),
   previewWorkerContext:(agentId,ticketId)=>ipcRenderer.invoke('sutradhar:inspectWorkerTasks',agentId,ticketId,'context'),
   inspectWorkerMatching:(agentId,projectId,requestId,tasks)=>ipcRenderer.invoke('sutradhar:inspectWorkerMatching',agentId,projectId,requestId,tasks),
+  inspectAdmittedSchedule:(agentId,projectId)=>ipcRenderer.invoke('sutradhar:inspectAdmittedSchedule',agentId,projectId),
   inspectProjectCapacity:(agentId,projectId)=>ipcRenderer.invoke('sutradhar:inspectProjectCapacity',agentId,projectId),
   listMasterProjects:agentId=>ipcRenderer.invoke('sutradhar:listMasterProjects',agentId),
   recoverMasterBatchDraft:agentId=>ipcRenderer.invoke('sutradhar:recoverMasterBatchDraft',agentId),
