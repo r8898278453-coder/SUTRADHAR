@@ -61,9 +61,13 @@ async function loadStatus(){
     select.disabled=!approvedReadOnly;
     if(before!==select.value){
       masterDraftVersion=null;clearMasterBaseline();invalidateMasterReview();
-    }else if(!approvedReadOnly&&masterBulkReview){
-      clearMasterBulkReview('Local agent unavailable. Inspect again after recovery.');
+    }else if(!approvedReadOnly){
+      if(masterBulkReview)clearMasterBulkReview('Local agent unavailable. Inspect again after recovery.');
+      clearMasterCapacity('Local agent unavailable. Inspect again after recovery.');
     }
+    if(masterCapacityReview&&(s.centralReport?.masterAgentId!==masterCapacityReview.agent||
+       Date.now()-masterCapacityReview.receivedAt>=MASTER_CAPACITY_DISPLAY_MS))
+      clearMasterCapacity('Capacity observation expired or Master changed. Inspect again.');
     masterAvailable=approvedReadOnly;updateMasterControls();
     get('workerList').disabled=!approvedReadOnly;
     get('workerDetail').disabled=!approvedReadOnly;
@@ -453,7 +457,8 @@ for(const [buttonId,action] of [['workerProviderBegin','BEGIN'],['workerProvider
 // Local form draft only; Central and Electron main independently validate.
 let masterDraft=[],masterReview=null,masterBusy=false,masterAvailable=false,masterRevision=0;
 let masterCatalogAgent=null,masterCatalogItems=[],masterRecovered=false,masterLocalBaseline=null;
-let masterDraftVersion=null,masterBulkReview=null;
+let masterDraftVersion=null,masterBulkReview=null,masterCapacityReview=null;
+const MASTER_CAPACITY_DISPLAY_MS=60000;
 const masterEditorIds={ticket:'masterTicket',baseline:'masterBaseline',branch:'masterBranch',title:'masterTitle',description:'masterDescription',risk:'masterRisk',scopes:'masterScopes',criteria:'masterCriteria',dependencies:'masterDependencies',contracts:'masterContracts'};
 const masterTaskFields=['masterTicket','masterBaseline','masterBranch','masterTitle','masterDescription','masterScopes','masterCriteria','masterDependencies','masterContracts'];
 function masterIdentity(){return {agent:get('workerAgent').value,project:get('masterProject').value,request:get('masterRequest').value};}
@@ -466,6 +471,7 @@ function updateMasterControls(){
   get('masterAdd').disabled=masterBusy||masterDraft.length>=10;
   get('masterUndo').disabled=masterBusy||!masterDraft.length;
   get('masterCatalog').disabled=masterBusy||!masterAvailable||!masterId(id.agent);
+  get('masterCapacityInspect').disabled=masterBusy||masterRecovered||!masterAvailable||!masterId(id.agent)||!masterId(id.project);
   get('masterProjectChoice').disabled=masterBusy||masterRecovered||masterCatalogAgent!==id.agent||!masterCatalogItems.length;
   get('masterRecover').disabled=masterBusy||!masterAvailable||!masterId(id.agent);
   get('masterAdd').disabled=masterBusy||masterRecovered||masterDraft.length>=10;
@@ -506,9 +512,12 @@ function clearMasterBulkReview(message='Draft or selection changed. Inspect the 
   const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Inspect a manifest first';select.append(placeholder);
   get('masterBulkStatus').textContent=message;
 }
+function clearMasterCapacity(message='Selection or draft changed. Inspect capacity again.'){
+  masterCapacityReview=null;get('masterCapacityReport').value='';get('masterCapacityStatus').textContent=message;
+}
 function invalidateMasterReview({clearDigest=true}={}){
   masterRevision++;masterReview=null;get('masterReviewed').checked=false;
-  clearMasterBulkReview();
+  clearMasterBulkReview();clearMasterCapacity();
   get('masterSourceStatus').textContent='Draft or review changed. Inspect source hints again if needed.';
   get('masterPlanningContextText').value='';
   get('masterPlanningContextStatus').textContent='Draft or review changed. Prepare fresh compact context if needed.';
@@ -553,6 +562,37 @@ get('masterUndo').addEventListener('click',()=>{
   if(masterBusy||masterRecovered)return;
   masterDraft=masterDraft.slice(0,-1);renderMasterDraft();
   get('masterResult').textContent='Last task removed locally. Review complete draft again.';
+});
+get('masterCapacityInspect').addEventListener('click',async()=>{
+  updateMasterControls();if(get('masterCapacityInspect').disabled)return;
+  const id=masterIdentity(),revision=masterRevision;
+  clearMasterCapacity('Reading current Master project capacity. No task assignment.');
+  masterBusy=true;updateMasterControls();
+  try{
+    const r=await api.inspectProjectCapacity(id.agent,id.project);
+    if(revision!==masterRevision||JSON.stringify(id)!==JSON.stringify(masterIdentity())||!masterAvailable||masterRecovered)return;
+    if(r?.schema!=='SUTRADHAR_PROJECT_CAPACITY_V1'||r.agent_id!==id.agent||r.project_id!==id.project||
+       r.read_only!==true||r.automatic_assignment_allowed!==false||r.automatic_execution_allowed!==false||
+       r.hardware_capacity_verified!==false||r.provider_capacity_verified!==false||r.task_claimability_verified!==false||
+       !Number.isSafeInteger(r.epoch)||r.epoch<1||!Number.isSafeInteger(r.observed_at_ms)||r.observed_at_ms<=0||
+       typeof r.truncated!=='boolean'||!Array.isArray(r.workers)||r.workers.length>100||
+       r.observed_agent_count!==r.workers.length||!Number.isSafeInteger(r.observed_candidate_count)||
+       !Number.isSafeInteger(r.observed_candidate_node_count)||r.observed_candidate_count<0||
+       r.observed_candidate_count>r.observed_agent_count||r.observed_candidate_node_count<0||
+       r.observed_candidate_node_count>r.observed_candidate_count)
+      throw Error('Invalid capacity observation');
+    const candidates=r.workers.filter(w=>w.candidate_for_manual_review===true);
+    if(candidates.length!==r.observed_candidate_count||
+       new Set(candidates.map(w=>String(w.node_id).toLowerCase())).size!==r.observed_candidate_node_count)
+      throw Error('Invalid capacity counts');
+    masterCapacityReview={agent:id.agent,project:id.project,epoch:r.epoch,receivedAt:Date.now()};
+    get('masterCapacityReport').value=JSON.stringify(r,null,2);
+    get('masterCapacityStatus').textContent=r.observed_candidate_count+' candidate agent(s) on '+
+      r.observed_candidate_node_count+' distinct PC(s), among '+r.observed_agent_count+' observed project agents. '+
+      (r.truncated?'Report truncated; counts are partial. ':'')+'Advisory snapshot only; not available worker slots. '+
+      'Central time: '+new Date(r.observed_at_ms).toISOString()+'. Refresh before any manual decision.';
+  }catch{clearMasterCapacity('Capacity inspection blocked. Confirm current Master, project, connection and unresolved admission status.');}
+  finally{masterBusy=false;updateMasterControls();await loadStatus();}
 });
 get('masterCatalog').addEventListener('click',async()=>{
   updateMasterControls();if(get('masterCatalog').disabled)return;
