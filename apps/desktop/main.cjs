@@ -709,7 +709,7 @@ app.whenReady().then(()=>{
     try{
       await bulkBaselineCurrent(baseline,{origin,agentId,projectId,guard});
       const picked=await dialog.showOpenDialog(setupWindow,{
-        title:'Choose a trusted local bulk task declarations JSON file',
+        title:'Choose a trusted local requirements or bulk task declarations JSON file',
         properties:['openFile'],filters:[{name:'Task declarations JSON',extensions:['json']}]
       });
       guard();
