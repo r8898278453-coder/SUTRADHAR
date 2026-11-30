@@ -2,12 +2,11 @@
 // Developer-only local input. Review prints metadata, emission requires the
 // exact reviewed digest. Never writes files itself or calls any provider.
 const fs=require('node:fs');
-const {TextDecoder}=require('node:util');
+const {decodePlanningJson}=require('../../apps/desktop/planning-json.cjs');
 const {compileRequirements,selectRequirementsManifest,MAX_REQUIREMENTS_BYTES}=require('../../apps/desktop/master-requirements.cjs');
 function parseRequirementsInput(raw){
   if(!Buffer.isBuffer(raw)||raw.length<1||raw.length>MAX_REQUIREMENTS_BYTES)throw Error('REQUIREMENTS_INPUT_SIZE');
-  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}
-  catch{throw Error('REQUIREMENTS_INPUT_JSON_OR_ENCODING');}
+  return decodePlanningJson(raw,MAX_REQUIREMENTS_BYTES);
 }
 function runRequirements(raw,digest=null){
   const input=parseRequirementsInput(raw);
@@ -32,7 +31,7 @@ if(require.main===module){
     process.stdout.write(JSON.stringify(result,null,args.length?0:2)+'\n');
   }catch(e){
     const message=String(e?.message||'');
-    const code=/^(?:REQUIREMENTS_[A-Z_]+|MASTER_PLANNING_[A-Z_]+|BULK_PLAN_[A-Z_]+)$/.test(message)?message:'REQUIREMENTS_REVIEW_REFUSED';
+    const code=/^(?:REQUIREMENTS_[A-Z_]+|PLANNING_JSON_[A-Z_]+|MASTER_PLANNING_[A-Z_]+|BULK_PLAN_[A-Z_]+)$/.test(message)?message:'REQUIREMENTS_REVIEW_REFUSED';
     process.stderr.write(code+': local requirements review refused; no task admitted or dispatched.\n');
     process.exitCode=1;
   }
