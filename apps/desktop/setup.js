@@ -67,6 +67,8 @@ async function loadStatus(){
     }
     if(masterCapacityReview&&(!capacityDisplayCurrent(masterCapacityReview,s.centralReport,Date.now())))
       clearMasterCapacity('Capacity observation expired or Master changed. Inspect again.');
+    if(masterRemoteBaselineReview&&(!approvedReadOnly||!capacityDisplayCurrent(masterRemoteBaselineReview,s.centralReport,Date.now())))
+      clearMasterRemoteBaseline('Remote observation expired or Master changed. Inspect again.');
     masterAvailable=approvedReadOnly;updateMasterControls();
     get('workerList').disabled=!approvedReadOnly;
     get('workerDetail').disabled=!approvedReadOnly;
@@ -95,7 +97,7 @@ async function loadStatus(){
       s.enrollmentState!=='SUBMITTED'||!s.nodeId;
     if(s.enrollmentRequested){get('code').value='';get('code').placeholder='Already enrolled; code not required for later starts';}
   }catch(e){get('status').textContent='Could not read local status: '+String(e.message||e);
-    masterAvailable=false;clearMasterCapacity('Local status unavailable. Inspect again.');updateMasterControls();}
+    masterAvailable=false;clearMasterCapacity('Local status unavailable. Inspect again.');clearMasterRemoteBaseline('Local status unavailable. Inspect again.');updateMasterControls();}
 }
 get('inspectCrashEvidence').addEventListener('click',async()=>{
   const button=get('inspectCrashEvidence'),output=get('crashEvidence');
@@ -456,7 +458,7 @@ for(const [buttonId,action] of [['workerProviderBegin','BEGIN'],['workerProvider
 }
 // Local form draft only; Central and Electron main independently validate.
 let masterDraft=[],masterReview=null,masterBusy=false,masterAvailable=false,masterRevision=0;
-let masterCatalogAgent=null,masterCatalogItems=[],masterRecovered=false,masterLocalBaseline=null;
+let masterCatalogAgent=null,masterCatalogItems=[],masterRecovered=false,masterLocalBaseline=null,masterRemoteBaselineReview=null;
 let masterDraftVersion=null,masterBulkReview=null,masterCapacityReview=null;
 const MASTER_CAPACITY_DISPLAY_MS=60000;
 const masterEditorIds={ticket:'masterTicket',baseline:'masterBaseline',branch:'masterBranch',title:'masterTitle',description:'masterDescription',risk:'masterRisk',scopes:'masterScopes',criteria:'masterCriteria',dependencies:'masterDependencies',contracts:'masterContracts'};
@@ -491,6 +493,7 @@ function updateMasterControls(){
     'No current reviewed group selected.';
   const baselineMatches=masterLocalBaseline&&masterLocalBaseline.agent===id.agent&&masterLocalBaseline.project===id.project&&masterDraft.every(t=>t.baseline_sha===masterLocalBaseline.sha);
   get('masterBaselineInspect').disabled=!masterAvailable||masterBusy||masterRecovered||!masterId(id.agent)||!masterId(id.project);
+  get('masterRemoteBaselineInspect').disabled=get('masterBaselineInspect').disabled||!masterLocalBaseline||masterLocalBaseline.agent!==id.agent||masterLocalBaseline.project!==id.project;
   get('masterDraftSave').disabled=masterBusy||masterRecovered||!masterAvailable||!masterId(id.agent);
   get('masterDraftLoad').disabled=get('masterDraftSave').disabled;
   get('masterSourceHints').disabled=!eligible||masterRecovered||pending||masterDraft.length<2||!baselineMatches;
@@ -662,10 +665,35 @@ get('masterProjectChoice').addEventListener('change',()=>{
   get('masterProject').value=p.project_id;clearMasterBaseline();invalidateMasterReview();
   get('masterResult').textContent='Selected '+p.repository+' / '+p.base_branch+'. Independently review baseline SHA.';
 });
+function clearMasterRemoteBaseline(message='No independent remote observation.'){
+  masterRemoteBaselineReview=null;get('masterRemoteBaselineStatus').textContent=message;
+}
 function clearMasterBaseline(){
-  masterLocalBaseline=null;
+  masterLocalBaseline=null;clearMasterRemoteBaseline();
   get('masterBaselineStatus').textContent='Local tracking ref not inspected for current selection. Remote freshness is unverified.';
 }
+get('masterRemoteBaselineInspect').addEventListener('click',async()=>{
+  updateMasterControls();if(get('masterRemoteBaselineInspect').disabled)return;
+  const id=masterIdentity(),revision=masterRevision,baseline=masterLocalBaseline;
+  clearMasterRemoteBaseline('Comparing exact local baseline via Central. No admission authorized.');
+  masterBusy=true;updateMasterControls();
+  try{
+    const r=await api.inspectMasterRemoteBaseline(id.agent,id.project);
+    if(revision!==masterRevision||JSON.stringify(id)!==JSON.stringify(masterIdentity())||
+       baseline!==masterLocalBaseline||!masterAvailable||masterRecovered)return;
+    if(r?.schema!=='SUTRADHAR_REMOTE_BASELINE_SNAPSHOT_V1'||r.agent_id!==id.agent||r.project_id!==id.project||
+       r.baseline_sha!==baseline.sha||r.tree_sha!==baseline.tree||r.repository!==baseline.repository||
+       r.base_branch!==baseline.baseBranch||r.read_only!==true||r.remote_snapshot_matches_local!==true||
+       r.baseline_verified!==false||r.upstream_changes_in_baseline_verified!==false||
+       r.automatic_admission_allowed!==false||r.automatic_execution_allowed!==false||
+       !Number.isSafeInteger(r.epoch)||r.epoch<1||!Number.isSafeInteger(r.observed_at_ms)||r.observed_at_ms<=0)
+      throw Error('Invalid remote observation');
+    masterRemoteBaselineReview={agent:id.agent,epoch:r.epoch,receivedAt:Date.now()};
+    get('masterRemoteBaselineStatus').textContent='Remote branch and tree matched the inspected local commit at '+new Date(r.observed_at_ms).toISOString()+
+      '. Snapshot only; remote may change immediately. Upstream changes, admission and execution are not verified.\n'+JSON.stringify(r,null,2);
+  }catch{clearMasterRemoteBaseline('Remote comparison unavailable or mismatched. Check Owner read credential, current Master, project and local baseline.');}
+  finally{masterBusy=false;updateMasterControls();await loadStatus();}
+});
 get('masterBaselineInspect').addEventListener('click',async()=>{
   updateMasterControls();if(get('masterBaselineInspect').disabled)return;
   const id=masterIdentity();
@@ -682,7 +710,7 @@ get('masterBaselineInspect').addEventListener('click',async()=>{
        r.remote_freshness_verified!==false||r.baseline_verified!==false||
        r.automatic_execution_allowed!==false||!/^[a-f0-9]{40}$/.test(r.baseline_sha))
       throw Error('Invalid local baseline observation');
-    masterLocalBaseline={agent:id.agent,project:id.project,sha:r.baseline_sha};
+    masterLocalBaseline={agent:id.agent,project:id.project,sha:r.baseline_sha,tree:r.tree_sha,repository:r.repository,baseBranch:r.base_branch};
     status.textContent=r.repository+' / '+r.tracking_ref+' — '+r.baseline_sha+
       '\nTree: '+r.tree_sha+'. LOCAL ONLY; remote freshness and upstream changes are unverified. Use this exact SHA in each task.';
     // Do not overwrite an existing task field or a previously reviewed draft.
