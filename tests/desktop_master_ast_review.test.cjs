@@ -145,3 +145,24 @@ test('packaged AST uses fixed resource path, read-only IPC and manifest provenan
   assert.match(build,/ast_resource_sha256/);
   assert.match(read('setup.js'),/r.inspection_mode!=='AST_SYNTAX'/);
 });
+
+test('Desktop immutable source scan includes cross-task contract review, not working-tree literals',{skip:!gitAvailable},()=>repoFixture({
+  'src/a.ts':"app.get('/private_route', handler);",
+  'src/b.ts':"fetch('/private_route');"
+},({dir,args})=>{
+  fs.writeFileSync(path.join(dir,'src/b.ts'),"fetch('/other_route');");
+  const r=inspectMasterSourceHints(args);
+  assert.equal(r.contract_review.schema,'SUTRADHAR_CONTRACT_HINTS_V1');
+  assert.equal(r.contract_review.shared_hint_count,1);
+  assert.equal(r.contract_review.groups[0].kind,'API_PATH');
+  assert.equal(r.contract_review.contract_keys_generated,false);
+  assert.equal(r.contract_review.declared_edges_changed,false);
+  assert.equal(JSON.stringify(r).includes('private_route'),false);
+  assert.equal(JSON.stringify(r).includes('other_route'),false);
+}));
+test('Desktop contract review is packaged and shown without authority',()=>{
+  const root=path.resolve(__dirname,'../apps/desktop'),read=n=>fs.readFileSync(path.join(root,n),'utf8');
+  assert.ok(JSON.parse(read('package.json')).build.files.includes('master-contract-hints.cjs'));
+  assert.match(read('setup.js'),/contract_keys_generated!==false/);
+  assert.match(read('worker-claim.cjs'),/extractContractHints\(typescriptRuntime,file,raw\)/);
+});
