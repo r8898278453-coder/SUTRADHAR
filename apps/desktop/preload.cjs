@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('sutradharDesktop',Object.freeze({
   selectMasterBulkDraft:(agentId,projectId,fileDigest,manifestDigest,groupId)=>ipcRenderer.invoke('sutradhar:selectMasterBulkDraft',agentId,projectId,fileDigest,manifestDigest,groupId),
   buildMasterPlanningContext:(agentId,projectId,tasks)=>ipcRenderer.invoke('sutradhar:buildMasterPlanningContext',agentId,projectId,tasks),
   inspectMasterSourceHints:(agentId,projectId,tasks)=>ipcRenderer.invoke('sutradhar:inspectMasterSourceHints',agentId,projectId,tasks),
+  inspectMasterRemoteBaseline:(agentId,projectId)=>ipcRenderer.invoke('sutradhar:inspectMasterRemoteBaseline',agentId,projectId),
   inspectMasterBaseline:(agentId,projectId)=>ipcRenderer.invoke('sutradhar:inspectMasterBaseline',agentId,projectId),
   previewMasterBatch:(agentId,projectId,requestId,tasks)=>ipcRenderer.invoke('sutradhar:previewMasterBatch',agentId,projectId,requestId,tasks),
   commitMasterBatch:(agentId,projectId,requestId,digest)=>ipcRenderer.invoke('sutradhar:commitMasterBatch',agentId,projectId,requestId,digest),
