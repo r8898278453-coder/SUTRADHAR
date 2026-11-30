@@ -106,7 +106,7 @@ function compileRequirements(input){
     requirement_semantics_verified:false,criteria_quality_verified:false,source_scope_verified:false,
     remote_freshness_verified:false,semantic_discovery_verified:false,worker_availability_verified:false,
     secret_scan_verified:false,provider_sent:false,automatic_admission_allowed:false,automatic_execution_allowed:false};
-  return {manifest,review:{...review,review_sha256:hash(review)}};
+  return {manifest,bulk,review:{...review,review_sha256:hash(review)}};
 }
 function selectRequirementsManifest(input,expectedDigest){
   if(typeof expectedDigest!=='string'||expectedDigest.length!==64||!/^[a-f0-9]{64}$/.test(expectedDigest))
