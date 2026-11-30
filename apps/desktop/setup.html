@@ -72,9 +72,9 @@
 <button id="masterBaselineInspect" class="secondary" type="button" disabled>Inspect trusted local Git checkout (no network)</button>
 <p id="masterBaselineStatus" class="hint" role="status" aria-live="polite">Local tracking ref not inspected. Remote freshness and upstream changes are not verified.</p>
 <details>
-<summary>Review a local bulk backlog (2–100 tasks)</summary>
-<p class="hint">Select the current project and inspect its local Git checkout first. Choose a trusted declarations JSON file. The review does not admit tasks, verify remote freshness, or authorize parallel work. Do not include credentials or provider secrets.</p>
-<button id="masterBulkInspect" class="secondary" type="button" disabled>Inspect bulk declarations file</button>
+<summary>Review local requirements or bulk backlog (2–100 tasks)</summary>
+<p class="hint">Select the current project and inspect its local Git checkout first. Choose a trusted requirements or declarations JSON file. Requirements must contain explicitly authored work units and acceptance-criterion links; no AI decomposition is inferred. The review does not admit tasks, verify remote freshness, or authorize parallel work. Do not include credentials or provider secrets.</p>
+<button id="masterBulkInspect" class="secondary" type="button" disabled>Inspect requirements or bulk declarations file</button>
 <p id="masterBulkStatus" class="hint" role="status" aria-live="polite">No bulk manifest reviewed.</p>
 <label for="masterBulkReport">Full advisory review (identifiers and conflicts)</label><textarea id="masterBulkReport" rows="7" readonly spellcheck="false"></textarea>
 <label for="masterBulkGroup">Choose a review group</label><select id="masterBulkGroup" disabled><option value="">Inspect a manifest first</option></select>
