@@ -697,7 +697,7 @@ get('masterBulkInspect').addEventListener('click',async()=>{
   const revision=masterRevision;
   masterBusy=true;updateMasterControls();
   const status=get('masterBulkStatus');
-  status.textContent='Choose the trusted local JSON declarations file. Nothing will be admitted.';
+  status.textContent='Choose the trusted local requirements or declarations JSON file. Nothing will be admitted.';
   try{
     const r=await api.inspectMasterBulkManifest(id.agent,id.project);
     if(revision!==masterRevision||JSON.stringify(id)!==JSON.stringify(masterIdentity())||baseline!==masterLocalBaseline||!masterAvailable)return;
@@ -717,7 +717,20 @@ get('masterBulkInspect').addEventListener('click',async()=>{
        new Set(r.review_groups.flatMap(g=>g.ticket_ids)).size!==r.task_count||
        r.review_groups.reduce((n,g)=>n+g.ticket_ids.length,0)!==r.task_count)
       throw Error('Invalid bulk review report');
+    const q=r.requirements_review;
+    if(r.input_schema==='SUTRADHAR_REQUIREMENTS_V1'){
+      if(!q||!masterHash(q.review_sha256)||!masterHash(q.input_sha256)||
+         q.declared_criterion_coverage_complete!==true||q.requirement_semantics_verified!==false||
+         q.criteria_quality_verified!==false||q.source_scope_verified!==false||q.secret_scan_verified!==false||
+         !Number.isSafeInteger(q.requirement_count)||q.requirement_count<1||q.requirement_count>r.task_count||
+         !Number.isSafeInteger(q.criterion_count)||q.criterion_count<1||q.criterion_count>3000||
+         !Array.isArray(q.trace)||q.trace.length!==r.task_count||
+         JSON.stringify(q.trace.map(t=>t.ticket_id).sort())!==JSON.stringify(r.review_groups.flatMap(g=>g.ticket_ids).sort()))
+        throw Error('Invalid requirement traceability');
+    }else if(r.input_schema!=='SUTRADHAR_BULK_DECLARATIONS_V1'||q!==null)
+      throw Error('Invalid bulk input schema');
     masterBulkReview={agent:id.agent,project:id.project,revision,sha:baseline.sha,
+      inputSchema:r.input_schema,requirementsDigest:q?.review_sha256??null,
       fileDigest:r.file_sha256,manifestDigest:r.manifest_sha256,groups:r.review_groups};
     get('masterBulkReport').value=JSON.stringify(r,null,2);
     const select=get('masterBulkGroup');select.replaceChildren();
@@ -728,7 +741,7 @@ get('masterBulkInspect').addEventListener('click',async()=>{
         (g.local_draft_import_allowed?'local draft eligible':'separate review required');
       select.append(option);
     }
-    status.textContent=r.task_count+' declared tasks, '+r.review_group_count+' review groups, '+
+    status.textContent=(q?q.requirement_count+' requirements / '+q.criterion_count+' linked criteria (coverage declared, not verified quality). ':'')+r.task_count+' declared tasks, '+r.review_group_count+' review groups, '+
       r.unresolved_declared_conflict_count+' unresolved declared conflict pairs; '+r.review_groups.filter(g=>g.local_draft_import_allowed).length+' groups eligible for local draft only. Advisory only. Review the full report before selection.';
   }catch{clearMasterBulkReview('Bulk inspection blocked. Check current Master, trusted local file, exact baseline and declarations.');}
   finally{masterBusy=false;updateMasterControls();await loadStatus();}
@@ -746,6 +759,7 @@ get('masterBulkImport').addEventListener('click',async()=>{
        saved!==masterBulkReview||!masterAvailable)return;
     if(r?.schema!=='SUTRADHAR_BULK_GROUP_REVIEW_V1'||r.baseline_sha!==saved.sha||
        r.file_sha256!==saved.fileDigest||r.manifest_sha256!==saved.manifestDigest||
+       r.input_schema!==saved.inputSchema||r.requirements_review_sha256!==saved.requirementsDigest||
        r.group?.group_id!==group.group_id||!masterHash(r.group_review_sha256)||
        r.local_draft_only!==true||r.central_admission_performed!==false||r.requires_fresh_central_preview!==true||
        r.automatic_admission_allowed!==false||r.automatic_execution_allowed!==false||r.provider_sent!==false||
