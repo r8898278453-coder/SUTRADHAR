@@ -670,6 +670,24 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
       assert.equal((await b.signed('/v7/tasks/plan-batch/project',{...exactProjectBody,agent_id:b.agent_id})).code,409);
       assert.equal((await a.signed('/v7/tasks/plan-batch/project',{...exactProjectBody,expected_master_epoch:expected_master_epoch+1})).code,409);
       assert.equal((await a.signed('/v7/tasks/plan-batch/project',{...exactProjectBody,arbitrary:true})).code,400);
+      const remoteBody={...exactProjectBody,baseline_sha:'a'.repeat(40),tree_sha:'b'.repeat(40)};
+      // Disposable DB only, never allow a live credential in this test.
+      const previousBaselineToken=process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN;
+      delete process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN;
+      try{
+        const absent=await a.signed('/v7/tasks/plan-batch/remote-baseline',remoteBody);
+        assert.equal(absent.code,503,JSON.stringify(absent.body));
+        assert.equal(absent.body.error_code,'REMOTE_BASELINE_NOT_CONFIGURED');
+        assert.equal((await b.signed('/v7/tasks/plan-batch/remote-baseline',{...remoteBody,agent_id:b.agent_id})).code,409);
+        assert.equal((await a.signed('/v7/tasks/plan-batch/remote-baseline',{...remoteBody,expected_master_epoch:expected_master_epoch+1})).code,409);
+        assert.equal((await a.signed('/v7/tasks/plan-batch/remote-baseline',{...remoteBody,project_id:'project_missing_001'})).code,404);
+        assert.equal((await a.signed('/v7/tasks/plan-batch/remote-baseline',{...remoteBody,project_id:project_id.toUpperCase()})).code,404);
+        assert.equal((await a.signed('/v7/tasks/plan-batch/remote-baseline',{...remoteBody,repository:'other/repo'})).code,400);
+        assert.equal((await a.signed('/v7/tasks/plan-batch/remote-baseline',{...remoteBody,baseline_sha:'bad'})).code,400);
+      }finally{
+        if(previousBaselineToken===undefined)delete process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN;
+        else process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN=previousBaselineToken;
+      }
       const capacity=()=>a.signed('/v7/tasks/plan-batch/capacity',exactProjectBody);
       const emptyCapacity=await capacity();
       assert.equal(emptyCapacity.code,200,JSON.stringify(emptyCapacity.body));
