@@ -19,6 +19,7 @@ const fail=code=>{throw Error(code);};
 const digest=x=>crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const {safeScopedPath:safeScope}=require('./worker-scoped-path.cjs');
 const astParser=require('./master-ast-parser.cjs');
+const {extractContractHints,buildContractReview}=require('./master-contract-hints.cjs');
 function assertDirectory(dir){
   if(typeof dir!=='string'||!path.isAbsolute(dir))fail('WORKER_LOCAL_PATH_INVALID');
   const st=fs.lstatSync(dir);
@@ -723,7 +724,7 @@ function inspectMasterSourceHints({repoDir,project,observed,tasks,typescriptRunt
       if(q.length&&chosen.size<12)chosen.add(q.shift());
     }
   }
-  const sample=[...chosen],refs=new Map(),skipped=[],ast_files=[];
+  const sample=[...chosen],refs=new Map(),skipped=[],ast_files=[],contractFiles=[];
   const astEnabled=typescriptRuntime!==null;
   if(astEnabled&&typeof typescriptRuntime?.createSourceFile!=='function')fail('MASTER_AST_RUNTIME_UNAVAILABLE');
   for(const file of sample){
@@ -742,6 +743,10 @@ function inspectMasterSourceHints({repoDir,project,observed,tasks,typescriptRunt
         skipped.push(file);continue;
       }
       row.status=parsed.status;row.unsupported=parsed.unknown;
+      if(parsed.status==='PARSED'){
+        try{contractFiles.push({source_path:file,...extractContractHints(typescriptRuntime,file,raw)});}
+        catch{contractFiles.push({source_path:file,status:'PARSER_REFUSED',occurrences:[],unknown:0});}
+      }
       if(parsed.status!=='PARSED'){skipped.push(file);continue;}
       const targets=new Set();
       for(const spec of parsed.references){
@@ -783,6 +788,7 @@ function inspectMasterSourceHints({repoDir,project,observed,tasks,typescriptRunt
     if(users.length>1&&hints.length<40)hints.push({kind:'SHARED_RELATIVE_IMPORT',ticket_ids:users,target_path:target});
   }
   requireMasterBaseline({tasks,observed,current:inspectMasterBaseline({repoDir,project})});
+  const contractReview=astEnabled?buildContractReview(tasks,ast_files.map(f=>contractFiles.find(c=>c.source_path===f.source_path)||{source_path:f.source_path,status:f.status,occurrences:[],unknown:0})):null;
   return {baseline_sha:observed.baseline_sha,tree_sha:observed.tree_sha,scoped_source_file_count:selected.length,
     scanned_file_count:refs.size,skipped_file_count:skipped.length,scan_limited:selected.length>12||skipped.length>0||hints.length>=40,
     task_coverage:tasks.map(t=>({ticket_id:t.ticket_id,scoped_files:selected.filter(p=>own(t,p)).length,
@@ -790,6 +796,7 @@ function inspectMasterSourceHints({repoDir,project,observed,tasks,typescriptRunt
     hints,inspection_mode:astEnabled?'AST_SYNTAX':'LEXICAL_LEGACY',
     ...(astEnabled?{ast_files,ast_unknown_reference_count:ast_files.reduce((n,f)=>n+f.ambiguous+f.missing+f.unsupported,0),
       ast_parse_incomplete:ast_files.some(f=>f.status!=='PARSED')||selected.length>12,
+      contract_review:{...contractReview,sampling_limited:selected.length>sample.length,scoped_source_file_count:selected.length},
       type_resolution_verified:false,remote_freshness_verified:false}:{}),
     semantic_discovery_verified:false,automatic_execution_allowed:false,provider_sent:false,
     source_contents_returned:false};
