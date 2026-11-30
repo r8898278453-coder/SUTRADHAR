@@ -51,6 +51,7 @@ const {inspectWorkerTasks,compactWorkerContext}=require('./worker-inspection.cjs
 const {claimApprovedTask,resumeApprovedTask,recordProviderAttempt,previewMasterBatch,commitMasterBatch,inspectMasterBatchReceipt,listMasterProjects,lookupMasterProject,inspectMasterBaseline,requireMasterBaseline,inspectMasterSourceHints,analyzeMasterPlanningDraft,compareMasterAstHints,buildMasterPlanningContext,createMasterDraftStore,createMasterBatchJournal}=require('./worker-claim.cjs');
 const {readBulkManifest,reviewBulkManifest,selectBulkDraft}=require('./master-bulk-desktop.cjs');
 const {inspectProjectCapacity,buildWorkerMatchingReview}=require('./master-capacity.cjs');
+const {inspectAdmittedSchedule}=require('./master-admitted-schedule.cjs');
 const {inspectMasterRemoteBaseline}=require('./master-remote-baseline.cjs');
 const {progressWorkerTask}=require('./worker-progress.cjs');
 const {submitWorkerCandidate}=require('./worker-submit.cjs');
@@ -609,6 +610,18 @@ app.whenReady().then(()=>{
         throw Error('MASTER_DRAFT_REVISION_INVALID');
       return masterDraftStore(origin,agentId).save(draft,expectedDigest);
     }finally{workerClaimBusy=false;}
+  });
+  ipcMain.handle('sutradhar:inspectAdmittedSchedule',async(event,agentId,projectId)=>{
+    verifySender(event);
+    const origin=approvedWorkerOperator(agentId,projectId);
+    workerClaimBusy=true;
+    const guard=()=>{
+      verifySender(event);
+      if(approvedWorkerOperator(agentId,projectId,true)!==origin||masterJournal().pending())
+        throw Error('ADMITTED_SCHEDULE_LOCAL_FENCED');
+    };
+    try{return await inspectAdmittedSchedule({origin,agentId,projectId,signer,guard});}
+    finally{workerClaimBusy=false;}
   });
   ipcMain.handle('sutradhar:inspectProjectCapacity',async(event,agentId,projectId)=>{
     verifySender(event);
