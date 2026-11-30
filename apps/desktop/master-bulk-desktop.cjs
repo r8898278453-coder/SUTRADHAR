@@ -2,7 +2,8 @@
 // Local bulk manifest review for packaged Desktop MAIN only. No network,
 // write, execution, or admission. Only a native chooser supplies the path.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-const {TextDecoder}=require('node:util');
+const {decodePlanningJson}=require('./planning-json.cjs');
+const {compileRequirements}=require('./master-requirements.cjs');
 const {analyzeBulkPlanningDraft,extractBulkReviewGroup,analyzeMasterPlanningDraft}=require('./worker-claim.cjs');
 const MAX=524288;
 const sha=x=>crypto.createHash('sha256').update(x).digest('hex');
@@ -33,11 +34,19 @@ function readBulkManifest(file,{io=fs}={}){
 }
 function parseManifest(raw){
   if(!Buffer.isBuffer(raw)||raw.length<1||raw.length>MAX)fail('BULK_INPUT_SIZE');
-  let data;try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}
+  let data;try{data=decodePlanningJson(raw,MAX);}
   catch{fail('BULK_INPUT_INVALID_JSON_OR_ENCODING');}
+  if(data?.schema==='SUTRADHAR_REQUIREMENTS_V1'){
+    const compiled=compileRequirements(data),r=compiled.review;
+    return {tasks:compiled.manifest.tasks,report:compiled.bulk,file_sha256:sha(raw),input_schema:data.schema,
+      requirements_review:{review_sha256:r.review_sha256,input_sha256:r.input_sha256,plan_namespace:r.plan_namespace,
+        requirement_count:r.requirement_count,criterion_count:r.criterion_count,declared_criterion_coverage_complete:true,
+        trace:r.trace,requirement_semantics_verified:false,criteria_quality_verified:false,source_scope_verified:false,
+        secret_scan_verified:false}};
+  }
   if(!data||Array.isArray(data)||Object.keys(data).sort().join('|')!=='schema|tasks'||
      data.schema!=='SUTRADHAR_BULK_DECLARATIONS_V1')fail('BULK_INPUT_SCHEMA');
-  return {tasks:data.tasks,report:analyzeBulkPlanningDraft(data.tasks),file_sha256:sha(raw)};
+  return {tasks:data.tasks,report:analyzeBulkPlanningDraft(data.tasks),file_sha256:sha(raw),input_schema:data.schema,requirements_review:null};
 }
 function requireBulkLocalBaseline(report,observed,current){
   if(!report||!observed||!current||JSON.stringify(observed)!==JSON.stringify(current)||
@@ -60,7 +69,7 @@ function reviewBulkManifest(raw,observed,current){
   const parsed=parseManifest(raw);
   requireBulkLocalBaseline(parsed.report,observed,current);
   const report=parsed.report;
-  return {...report,file_sha256:parsed.file_sha256,
+  return {...report,file_sha256:parsed.file_sha256,input_schema:parsed.input_schema,requirements_review:parsed.requirements_review,
     review_groups:report.review_groups.map(g=>{
       const reasons=groupImportReasons(g);
       return {...g,local_draft_import_allowed:reasons.length===0,local_draft_import_blockers:reasons};
@@ -76,7 +85,8 @@ function selectBulkDraft(raw,observed,current,expectedFileDigest,expectedManifes
   const selected=extractBulkReviewGroup(parsed.tasks,expectedManifestDigest,groupId);
   if(groupImportReasons(selected.group).length)fail('BULK_GROUP_REQUIRES_SEPARATE_REVIEW');
   analyzeMasterPlanningDraft(selected.tasks);
-  return {...selected,file_sha256:parsed.file_sha256,local_draft_only:true,
+  return {...selected,file_sha256:parsed.file_sha256,input_schema:parsed.input_schema,
+    requirements_review_sha256:parsed.requirements_review?.review_sha256??null,local_draft_only:true,
     requires_fresh_central_preview:true,central_admission_performed:false};
 }
 module.exports={readBulkManifest,parseManifest,requireBulkLocalBaseline,reviewBulkManifest,selectBulkDraft};
