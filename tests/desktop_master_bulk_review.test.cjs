@@ -190,15 +190,18 @@ function rendererModel(){
     append(node){this.children.push(node);}});
   const get=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
   const callCount={inspect:0,select:0,confirm:0};
-  let accept=true,inspectReply=null,selectReply=null;
+  let accept=true,inspectReply=null,selectReply=null,capacityReply=null,matchingReply=null;
   const ctx=vm.createContext({get,TextEncoder,JSON,loadStatus:async()=>{},
     document:{createElement:element},confirm:()=>{callCount.confirm++;return accept;},
-    api:{inspectMasterBulkManifest:async()=>{callCount.inspect++;return typeof inspectReply==='function'?inspectReply():inspectReply;},
+    api:{inspectProjectCapacity:async()=>typeof capacityReply==='function'?capacityReply():capacityReply,
+      inspectWorkerMatching:async()=>typeof matchingReply==='function'?matchingReply():matchingReply,
+      inspectMasterBulkManifest:async()=>{callCount.inspect++;return typeof inspectReply==='function'?inspectReply():inspectReply;},
       selectMasterBulkDraft:async()=>{callCount.select++;return typeof selectReply==='function'?selectReply():selectReply;}}});
   vm.runInContext(source.slice(start,end),ctx);
   get('workerAgent').value='agent_alpha';get('masterProject').value='project_alpha';get('masterRequest').value='request_original';
   vm.runInContext("masterAvailable=true;masterLocalBaseline={agent:'agent_alpha',project:'project_alpha',sha:'"+baseline+"'};updateMasterControls();",ctx);
   return {get,callCount,eval:code=>vm.runInContext(code,ctx),
+    setCapacity:r=>{capacityReply=r;},setMatching:r=>{matchingReply=r;},
     setInspect:r=>{inspectReply=r;},setSelect:r=>{selectReply=r;},setConfirm:v=>{accept=v;},
     fire:async(id,event='click')=>{await get(id).listeners[event]();}};
 }
@@ -273,4 +276,77 @@ test('renderer denies wrong group response and retains prior request',async()=>{
   m.get('masterBulkGroup').value='review_002';m.setSelect(select(raw,r,'review_001'));
   await m.fire('masterBulkImport');
   assert.equal(m.get('masterDraft').value,'');assert.equal(m.get('masterRequest').value,'request_original');
+});
+
+const sampleCapacity=()=>({schema:'SUTRADHAR_PROJECT_CAPACITY_V1',agent_id:'agent_alpha',project_id:'project_alpha',
+  epoch:2,observed_at_ms:1700000000000,read_only:true,truncated:false,observed_agent_count:1,
+  observed_candidate_count:1,observed_candidate_node_count:1,workers:[{agent_id:'agent_worker',node_id:'node_worker',
+    candidate_for_manual_review:true,blockers:[],agent_heartbeat_age_ms:1000,node_heartbeat_age_ms:1000}],
+  automatic_assignment_allowed:false,automatic_execution_allowed:false,hardware_capacity_verified:false,
+  provider_capacity_verified:false,task_claimability_verified:false});
+function matchFixture(m){
+  const t=tasks(2);m.eval('masterDraft='+JSON.stringify(t)+';renderMasterDraft();');
+  return {schema:'SUTRADHAR_WORKER_MATCHING_REVIEW_V1',agent_id:'agent_alpha',project_id:'project_alpha',
+    request_id:'request_original',epoch:2,baseline_sha:baseline,preview_sha256:'e'.repeat(64),
+    capacity_observed_at_ms:1700000000000,capacity_truncated:false,task_count:2,suggested_count:1,deferred_count:1,
+    items:[{ticket_id:t[0].ticket_id,preview_status:'READY',candidate_for_manual_review:{agent_id:'agent_worker',node_id:'node_worker'},blockers:[]},
+      {ticket_id:t[1].ticket_id,preview_status:'READY',candidate_for_manual_review:null,blockers:['NO_UNUSED_OBSERVED_CANDIDATE_PC']}],
+    read_only:true,one_suggestion_per_observed_pc:true,leadership_node_isolation_verified:false,
+    remote_freshness_verified:false,semantic_discovery_verified:false,provider_capacity_verified:false,
+    hardware_capacity_verified:false,task_claimability_verified:false,automatic_assignment_allowed:false,
+    automatic_admission_allowed:false,automatic_execution_allowed:false};
+}
+test('capacity renderer displays exact report without altering draft, request or consent',async()=>{
+  const m=rendererModel();m.setCapacity(sampleCapacity());
+  m.get('masterReviewed').checked=true;m.get('masterDigest').value='d'.repeat(64);
+  await m.fire('masterCapacityInspect');
+  assert.deepEqual(JSON.parse(m.get('masterCapacityReport').value),sampleCapacity());
+  assert.match(m.get('masterCapacityStatus').textContent,/not available worker slots/);
+  assert.equal(m.get('masterRequest').value,'request_original');
+  assert.equal(m.get('masterReviewed').checked,true);assert.equal(m.get('masterDigest').value,'d'.repeat(64));
+});
+test('capacity renderer clears on project selection change',async()=>{
+  const m=rendererModel();m.setCapacity(sampleCapacity());await m.fire('masterCapacityInspect');
+  m.get('masterProject').value='project_other';await m.fire('masterProject','input');
+  assert.equal(m.get('masterCapacityReport').value,'');
+});
+test('capacity renderer ignores stale async report',async()=>{
+  const m=rendererModel();let resolve;
+  m.setCapacity(()=>new Promise(r=>{resolve=r;}));const pending=m.fire('masterCapacityInspect');
+  m.get('masterProject').value='project_other';await m.fire('masterProject','input');
+  resolve(sampleCapacity());await pending;assert.equal(m.get('masterCapacityReport').value,'');
+});
+test('matching renderer shows candidates but cannot grant preview consent',async()=>{
+  const m=rendererModel(),r=matchFixture(m);m.setMatching(r);
+  await m.fire('masterMatchingInspect');
+  assert.deepEqual(JSON.parse(m.get('masterMatchingReport').value),r);
+  assert.equal(m.get('masterDigest').value,'');assert.equal(m.get('masterReviewed').checked,false);
+  assert.equal(m.get('masterCommit').disabled,true);
+  assert.match(m.get('masterMatchingStatus').textContent,/No assignment, admission, lease or execution authorized/);
+});
+test('matching renderer clears reports after draft modification',async()=>{
+  const m=rendererModel(),r=matchFixture(m);m.setMatching(r);await m.fire('masterMatchingInspect');
+  m.get('masterTitle').value='changed';await m.fire('masterTitle','input');
+  assert.equal(m.get('masterMatchingReport').value,'');assert.equal(m.get('masterMatchingInspect').disabled,true);
+});
+test('matching renderer rejects delayed response after draft edit',async()=>{
+  const m=rendererModel(),r=matchFixture(m);let resolve;
+  m.setMatching(()=>new Promise(x=>{resolve=x;}));const pending=m.fire('masterMatchingInspect');
+  m.get('masterTitle').value='changed';await m.fire('masterTitle','input');
+  resolve(r);await pending;assert.equal(m.get('masterMatchingReport').value,'');
+});
+for(const field of ['automatic_assignment_allowed','automatic_admission_allowed','automatic_execution_allowed','hardware_capacity_verified','task_claimability_verified']){
+  test('matching renderer denies authority flag '+field,async()=>{
+    const m=rendererModel(),r=matchFixture(m);m.setMatching({...r,[field]:true});
+    await m.fire('masterMatchingInspect');assert.equal(m.get('masterMatchingReport').value,'');
+  });
+}
+test('capacity display rejects expired, future, stale or mismatched heartbeat epoch',()=>{
+  const m=rendererModel();const good={acknowledgedNow:true,phase:'READY',recoveryBlocked:false,masterAgentId:'agent_alpha',epoch:2};
+  m.eval('masterCapacityReview={agent:"agent_alpha",epoch:2,receivedAt:1000};');
+  const current=(receipt,now)=>m.eval('capacityDisplayCurrent(masterCapacityReview,'+JSON.stringify(receipt)+','+now+')');
+  assert.equal(current(good,1000),true);assert.equal(current(good,60999),true);
+  assert.equal(current(good,61000),false);assert.equal(current(good,999),false);
+  for(const patch of [{epoch:3},{epoch:null},{phase:'RECOVERING'},{recoveryBlocked:true},{acknowledgedNow:false},{masterAgentId:'agent_other'}])
+    assert.equal(current({...good,...patch},1001),false);
 });
