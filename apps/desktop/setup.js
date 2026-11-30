@@ -65,8 +65,7 @@ async function loadStatus(){
       if(masterBulkReview)clearMasterBulkReview('Local agent unavailable. Inspect again after recovery.');
       clearMasterCapacity('Local agent unavailable. Inspect again after recovery.');
     }
-    if(masterCapacityReview&&(s.centralReport?.masterAgentId!==masterCapacityReview.agent||
-       Date.now()-masterCapacityReview.receivedAt>=MASTER_CAPACITY_DISPLAY_MS))
+    if(masterCapacityReview&&(!capacityDisplayCurrent(masterCapacityReview,s.centralReport,Date.now())))
       clearMasterCapacity('Capacity observation expired or Master changed. Inspect again.');
     masterAvailable=approvedReadOnly;updateMasterControls();
     get('workerList').disabled=!approvedReadOnly;
@@ -513,6 +512,11 @@ function clearMasterBulkReview(message='Draft or selection changed. Inspect the 
   const select=get('masterBulkGroup');select.replaceChildren();
   const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Inspect a manifest first';select.append(placeholder);
   get('masterBulkStatus').textContent=message;
+}
+function capacityDisplayCurrent(saved,receipt,now){
+  return Boolean(saved&&receipt?.acknowledgedNow===true&&receipt.phase==='READY'&&
+    receipt.recoveryBlocked===false&&receipt.masterAgentId===saved.agent&&receipt.epoch===saved.epoch&&
+    Number.isSafeInteger(now)&&now>=saved.receivedAt&&now-saved.receivedAt<MASTER_CAPACITY_DISPLAY_MS);
 }
 function clearMasterCapacity(message='Selection or draft changed. Inspect capacity again.'){
   masterCapacityReview=null;get('masterCapacityReport').value='';get('masterCapacityStatus').textContent=message;
