@@ -31,6 +31,7 @@ import {parseOwnerTelegram,telegramReceiptText} from './telegram_owner.ts';
 import {declaredProviderMappings,providerRegistrySnapshot,verifyProviderRegistrySnapshot,validateProviderAttempt,validateProviderUsageReading,providerUsageRecord,summarizeProviderUsage} from './provider_mappings.ts';
 import {verifyRecoverySnapshot} from './recovery_validation.ts';
 import {assessProjectCapacity} from './worker_capacity.ts';
+import {buildAdmittedSchedule} from './admitted_schedule.ts';
 
 const app=express();
 const MAX_BODY='128kb';
@@ -1849,17 +1850,7 @@ app.post('/v7/tasks/plan-batch/remote-baseline',jsonRoute(async req=>{
     remote_snapshot_matches_local:true,baseline_verified:false,upstream_changes_in_baseline_verified:false,
     automatic_admission_allowed:false,automatic_execution_allowed:false};
 }));
-app.post('/v7/tasks/plan-batch/capacity',jsonRoute(async req=>{
-  const node=await nodeAuth(req),d=req.body;
-  if(!d||typeof d!=='object'||Array.isArray(d)||
-     Object.keys(d).sort().join('|')!=='agent_id|expected_master_epoch|project_id'||
-     !Number.isSafeInteger(d.expected_master_epoch)||d.expected_master_epoch<1)
-    return fault('CAPACITY_INPUT_INVALID',400);
-  const agentId=requireId(d.agent_id),projectId=requireId(d.project_id);
-  return transaction(async c=>{
-    const ld=await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
-    const project=await one(c,'SELECT project_id FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[projectId]);
-    if(!project||project.project_id!==projectId)return fault('PROJECT_NOT_FOUND',404);
+async function projectCapacity(c:PoolConnection,projectId:string,ld:any){
     const records=await rows(c,
       'SELECT a.agent_id,a.node_id,a.state AS agent_state,n.state AS node_state,a.status,pa.can_develop,'+
       'TIMESTAMPDIFF(MICROSECOND,a.last_seen,UTC_TIMESTAMP(3)) DIV 1000 AS agent_age_ms,'+
@@ -1874,10 +1865,85 @@ app.post('/v7/tasks/plan-batch/capacity',jsonRoute(async req=>{
     let capacity:ReturnType<typeof assessProjectCapacity>;
     try{capacity=assessProjectCapacity({rows:records,master:ld.master_agent_id,backups:[ld.backup1,ld.backup2]});}
     catch{return fault('CAPACITY_LEDGER_INVALID',423);}
+    return capacity;
+}
+app.post('/v7/tasks/plan-batch/capacity',jsonRoute(async req=>{
+  const node=await nodeAuth(req),d=req.body;
+  if(!d||typeof d!=='object'||Array.isArray(d)||
+     Object.keys(d).sort().join('|')!=='agent_id|expected_master_epoch|project_id'||
+     !Number.isSafeInteger(d.expected_master_epoch)||d.expected_master_epoch<1)
+    return fault('CAPACITY_INPUT_INVALID',400);
+  const agentId=requireId(d.agent_id),projectId=requireId(d.project_id);
+  return transaction(async c=>{
+    const ld=await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
+    const project=await one(c,'SELECT project_id FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[projectId]);
+    if(!project||project.project_id!==projectId)return fault('PROJECT_NOT_FOUND',404);
+    const capacity=await projectCapacity(c,projectId,ld);
     const observed_at_ms=await dbNow(c);
     await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
     return {schema:'SUTRADHAR_PROJECT_CAPACITY_V1',read_only:true,agent_id:agentId,project_id:projectId,
       epoch:d.expected_master_epoch,observed_at_ms,...capacity};
+  });
+}));
+// Snapshot of admitted work, not a new dispatch/lease authority.
+// Collect one bounded observation under the existing leader lock.
+app.post('/v7/tasks/plan-batch/schedule',jsonRoute(async req=>{
+  const node=await nodeAuth(req),d=req.body;
+  if(!d||typeof d!=='object'||Array.isArray(d)||
+     Object.keys(d).sort().join('|')!=='agent_id|expected_master_epoch|project_id'||
+     !Number.isSafeInteger(d.expected_master_epoch)||d.expected_master_epoch<1)
+    return fault('SCHEDULE_INPUT_INVALID',400);
+  const agentId=requireId(d.agent_id),projectId=requireId(d.project_id);
+  return transaction(async c=>{
+    const ld=await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
+    const project=await one(c,'SELECT project_id,repository FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[projectId]);
+    if(!project||project.project_id!==projectId)return fault('PROJECT_NOT_FOUND',404);
+    const capacity=await projectCapacity(c,projectId,ld);
+    const roles=[ld.master_agent_id,ld.backup1,ld.backup2].filter(x=>x!==null);
+    const leaders=await rows(c,'SELECT agent_id,node_id FROM v7_agents WHERE agent_id IN ('+roles.map(()=>'?').join(',')+')',roles);
+    if(leaders.length!==roles.length||roles.some(x=>!leaders.some(a=>a.agent_id===x)))return fault('SCHEDULE_LEADERSHIP_EVIDENCE_INVALID',423);
+    const nodes=[...new Set<string>(capacity.workers.map(w=>w.node_id))];
+    const busyNodes=nodes.length?await rows(c,
+      'SELECT DISTINCT a.node_id FROM v7_agents a WHERE a.node_id IN ('+nodes.map(()=>'?').join(',')+') AND ('+
+      'a.active_ticket IS NOT NULL OR EXISTS(SELECT 1 FROM v7_leases l WHERE l.agent_id=a.agent_id AND l.revoked=0 AND l.expires_at>UTC_TIMESTAMP(3)) '+
+      'OR EXISTS(SELECT 1 FROM v7_tickets t WHERE t.worker_agent_id=a.agent_id AND t.status IN ("CLAIMED","RUNNING","CHECKPOINTED","TEST_FAILED","SUBMITTED_FOR_REVIEW","INTEGRATING","RECONCILIATION_REQUIRED")) '+
+      'OR EXISTS(SELECT 1 FROM v7_git_jobs g WHERE g.agent_id=a.agent_id AND g.state IN ("RUNNING","NEEDS_RECONCILIATION"))) ORDER BY a.node_id LIMIT 101',nodes):[];
+    const tasks=await rows(c,
+      'SELECT t.ticket_id,t.project_id,t.version,t.status,t.risk,t.baseline_sha,t.worker_agent_id,t.scopes_json,'+
+      '(SELECT COUNT(*) FROM v7_dependencies d WHERE d.ticket_id=t.ticket_id) AS dependency_count,'+
+      '(SELECT COUNT(*) FROM v7_dependencies d LEFT JOIN v7_tickets dep ON dep.ticket_id=d.dependency_id WHERE d.ticket_id=t.ticket_id AND '+
+      '(dep.ticket_id IS NULL OR BINARY dep.ticket_id<>BINARY d.dependency_id OR BINARY dep.project_id<>BINARY t.project_id OR dep.status!="DONE")) AS outstanding_dependencies,'+
+      'EXISTS(SELECT 1 FROM v7_leases l WHERE l.ticket_id=t.ticket_id AND l.revoked=0 AND l.expires_at>UTC_TIMESTAMP(3)) AS live_lease,'+
+      'EXISTS(SELECT 1 FROM v7_leases l WHERE l.ticket_id=t.ticket_id AND l.revoked=0) AS unrevoked_lease,'+
+      'EXISTS(SELECT 1 FROM v7_git_jobs g WHERE g.ticket_id=t.ticket_id) AS has_git_job,'+
+      '(t.candidate_head_sha IS NOT NULL OR t.candidate_tree_sha IS NOT NULL) AS has_candidate,'+
+      '(EXISTS(SELECT 1 FROM v7_qa_receipts q WHERE q.ticket_id=t.ticket_id) OR EXISTS(SELECT 1 FROM v7_approvals a WHERE a.ticket_id=t.ticket_id AND a.kind="QA_EVIDENCE_REVIEW")) AS has_qa_evidence '+
+      'FROM v7_tickets t WHERE t.project_id=? AND t.status NOT IN ("DONE","CANCELLED") ORDER BY t.updated_at,t.ticket_id LIMIT 101',[projectId]);
+    const ids=tasks.slice(0,100).map(t=>t.ticket_id);
+    const reserved=await rows(c,'SELECT r.ticket_id,r.scope FROM v7_reservations r JOIN v7_projects p ON p.project_id=r.project_id WHERE p.repository=? ORDER BY r.project_id,r.scope LIMIT 3001',[project.repository]);
+    const declarations=await taskContractDeclarations(c,[...ids,...reserved.slice(0,3000).map(r=>r.ticket_id)]);
+    const attempts=ids.length?await rows(c,
+      'SELECT e.resource_id,e.payload_json FROM v7_events e JOIN (SELECT resource_id,MAX(event_id) latest FROM v7_events WHERE event_type="PROVIDER_ATTEMPT_STATE" AND resource_id IN ('+
+      ids.map(()=>'?').join(',')+') GROUP BY resource_id) x ON e.event_id=x.latest ORDER BY e.resource_id LIMIT 101',ids):[];
+    const open=new Map<string,boolean>();
+    try{
+      for(const r of attempts){
+        const value=validateProviderAttempt(typeof r.payload_json==='string'?JSON.parse(r.payload_json):r.payload_json);
+        if(!ids.includes(r.resource_id)||open.has(r.resource_id)||value.ticket_id!==r.resource_id)throw Error('invalid');
+        open.set(r.resource_id,value.state!=='CLOSED');
+      }
+    }catch{return fault('SCHEDULE_PROVIDER_LEDGER_INVALID',423);}
+    const observed_at_ms=await dbNow(c);
+    let schedule:ReturnType<typeof buildAdmittedSchedule>;
+    try{schedule=buildAdmittedSchedule({projectId,rows:tasks.map(t=>({...t,open_provider_attempt:open.get(t.ticket_id)??false})),
+      reservations:reserved,declarations,capacity,leadershipNodes:leaders.map(a=>a.node_id),
+      busyNodes:busyNodes.slice(0,100).map(a=>a.node_id),nodeEvidenceTruncated:busyNodes.length>100});}
+    catch{return fault('SCHEDULE_LEDGER_INVALID',423);}
+    await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
+    const result={schema:'SUTRADHAR_ADMITTED_SCHEDULE_V1',agent_id:agentId,project_id:projectId,
+      epoch:d.expected_master_epoch,observed_at_ms,...schedule};
+    if(Buffer.byteLength(JSON.stringify(result),'utf8')>60000)return fault('SCHEDULE_RESPONSE_LIMIT',423);
+    return result;
   });
 }));
 app.post('/v7/tasks/plan-batch/preview',jsonRoute(async req=>{
