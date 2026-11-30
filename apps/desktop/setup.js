@@ -95,7 +95,8 @@ async function loadStatus(){
     get('exportPilotNodeProof').disabled=!s.configured||
       s.enrollmentState!=='SUBMITTED'||!s.nodeId;
     if(s.enrollmentRequested){get('code').value='';get('code').placeholder='Already enrolled; code not required for later starts';}
-  }catch(e){get('status').textContent='Could not read local status: '+String(e.message||e);}
+  }catch(e){get('status').textContent='Could not read local status: '+String(e.message||e);
+    masterAvailable=false;clearMasterCapacity('Local status unavailable. Inspect again.');updateMasterControls();}
 }
 get('inspectCrashEvidence').addEventListener('click',async()=>{
   const button=get('inspectCrashEvidence'),output=get('crashEvidence');
@@ -495,6 +496,7 @@ function updateMasterControls(){
   get('masterDraftLoad').disabled=get('masterDraftSave').disabled;
   get('masterSourceHints').disabled=!eligible||masterRecovered||pending||masterDraft.length<2||!baselineMatches;
   get('masterPlanningContext').disabled=get('masterSourceHints').disabled;
+  get('masterMatchingInspect').disabled=get('masterSourceHints').disabled;
   get('masterPreview').disabled=!eligible||masterRecovered||pending||masterDraft.length<2||!baselineMatches;
   get('masterReceipt').disabled=!eligible||!masterHash(get('masterDigest').value);
   get('masterCommit').disabled=!eligible||masterRecovered||pending||!baselineMatches||!masterReview||
@@ -514,6 +516,7 @@ function clearMasterBulkReview(message='Draft or selection changed. Inspect the 
 }
 function clearMasterCapacity(message='Selection or draft changed. Inspect capacity again.'){
   masterCapacityReview=null;get('masterCapacityReport').value='';get('masterCapacityStatus').textContent=message;
+  get('masterMatchingReport').value='';get('masterMatchingStatus').textContent=message;
 }
 function invalidateMasterReview({clearDigest=true}={}){
   masterRevision++;masterReview=null;get('masterReviewed').checked=false;
@@ -562,6 +565,41 @@ get('masterUndo').addEventListener('click',()=>{
   if(masterBusy||masterRecovered)return;
   masterDraft=masterDraft.slice(0,-1);renderMasterDraft();
   get('masterResult').textContent='Last task removed locally. Review complete draft again.';
+});
+get('masterMatchingInspect').addEventListener('click',async()=>{
+  updateMasterControls();if(get('masterMatchingInspect').disabled)return;
+  const id=masterIdentity(),revision=masterRevision,baseline=masterLocalBaseline;
+  clearMasterCapacity('Reading fresh Central preview and capacity for advisory matching.');
+  masterBusy=true;updateMasterControls();
+  try{
+    const r=await api.inspectWorkerMatching(id.agent,id.project,id.request,masterDraft);
+    if(revision!==masterRevision||JSON.stringify(id)!==JSON.stringify(masterIdentity())||
+       !masterAvailable||masterRecovered||masterLocalBaseline!==baseline)return;
+    if(r?.schema!=='SUTRADHAR_WORKER_MATCHING_REVIEW_V1'||r.agent_id!==id.agent||r.project_id!==id.project||
+       r.request_id!==id.request||r.baseline_sha!==baseline.sha||!masterHash(r.preview_sha256)||
+       r.read_only!==true||r.one_suggestion_per_observed_pc!==true||
+       r.automatic_assignment_allowed!==false||r.automatic_admission_allowed!==false||r.automatic_execution_allowed!==false||
+       r.provider_capacity_verified!==false||r.hardware_capacity_verified!==false||r.task_claimability_verified!==false||
+       r.semantic_discovery_verified!==false||r.remote_freshness_verified!==false||r.leadership_node_isolation_verified!==false||
+       !Number.isSafeInteger(r.epoch)||r.epoch<1||!Number.isSafeInteger(r.capacity_observed_at_ms)||
+       r.capacity_observed_at_ms<=0||typeof r.capacity_truncated!=='boolean'||!Array.isArray(r.items)||
+       r.task_count!==masterDraft.length||r.items.length!==r.task_count||
+       JSON.stringify(r.items.map(t=>t.ticket_id).sort())!==JSON.stringify(masterDraft.map(t=>t.ticket_id).sort()))
+      throw Error('Invalid matching observation');
+    const suggestions=r.items.filter(t=>t.candidate_for_manual_review!==null);
+    if(suggestions.length!==r.suggested_count||r.deferred_count!==r.task_count-r.suggested_count||
+       (r.capacity_truncated&&suggestions.length)||
+       suggestions.some(t=>!masterId(t.candidate_for_manual_review?.agent_id)||
+         !masterId(t.candidate_for_manual_review?.node_id)||t.preview_status!=='READY'||!Array.isArray(t.blockers)||t.blockers.length)||
+       new Set(suggestions.map(t=>t.candidate_for_manual_review.node_id.toLowerCase())).size!==suggestions.length)
+      throw Error('Invalid matching counts');
+    masterCapacityReview={agent:id.agent,project:id.project,epoch:r.epoch,receivedAt:Date.now()};
+    get('masterMatchingReport').value=JSON.stringify(r,null,2);
+    get('masterMatchingStatus').textContent=r.suggested_count+' candidate suggestion(s), '+r.deferred_count+
+      ' deferred. No assignment, admission, lease or execution authorized. Refresh before manual decisions.';
+    get('masterCapacityStatus').textContent='Matching review used a fresh Central capacity snapshot. Inspect capacity separately to view all observed agents.';
+  }catch{clearMasterCapacity('Matching review blocked. Verify exact draft, baseline, request ID, Master and capacity.');}
+  finally{masterBusy=false;updateMasterControls();await loadStatus();}
 });
 get('masterCapacityInspect').addEventListener('click',async()=>{
   updateMasterControls();if(get('masterCapacityInspect').disabled)return;
