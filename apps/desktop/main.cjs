@@ -50,7 +50,7 @@ const {createSignerBridge}=require('./vault-bridge.cjs');
 const {inspectWorkerTasks,compactWorkerContext}=require('./worker-inspection.cjs');
 const {claimApprovedTask,resumeApprovedTask,recordProviderAttempt,previewMasterBatch,commitMasterBatch,inspectMasterBatchReceipt,listMasterProjects,lookupMasterProject,inspectMasterBaseline,requireMasterBaseline,inspectMasterSourceHints,analyzeMasterPlanningDraft,compareMasterAstHints,buildMasterPlanningContext,createMasterDraftStore,createMasterBatchJournal}=require('./worker-claim.cjs');
 const {readBulkManifest,reviewBulkManifest,selectBulkDraft}=require('./master-bulk-desktop.cjs');
-const {inspectProjectCapacity}=require('./master-capacity.cjs');
+const {inspectProjectCapacity,buildWorkerMatchingReview}=require('./master-capacity.cjs');
 const {progressWorkerTask}=require('./worker-progress.cjs');
 const {submitWorkerCandidate}=require('./worker-submit.cjs');
 const {exportCandidateHandoff,inspectQAHandoff}=require('./qa-handoff.cjs');
@@ -741,6 +741,33 @@ app.whenReady().then(()=>{
         fileDigest,manifestDigest,groupId);
       guard();
       return result;
+    }finally{workerClaimBusy=false;}
+  });
+  // Advisory worker matching uses fresh Central checks and local tracking
+  // observation. It never stores masterBatchReview or admits a task.
+  ipcMain.handle('sutradhar:inspectWorkerMatching',async(event,agentId,projectId,requestId,tasks)=>{
+    verifySender(event);
+    const origin=approvedWorkerOperator(agentId,projectId),baseline=masterBaselineReview;
+    workerClaimBusy=true;
+    const guard=()=>{
+      verifySender(event);
+      if(approvedWorkerOperator(agentId,projectId,true)!==origin||masterJournal().pending()||
+         masterBaselineReview!==baseline)throw Error('WORKER_MATCHING_LOCAL_FENCED');
+    };
+    try{
+      if(typeof requestId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{2,99}$/.test(requestId)||/[\r\n]/.test(requestId))
+        throw Error('WORKER_MATCHING_INPUT_INVALID');
+      analyzeMasterPlanningDraft(tasks);
+      await recheckMasterBaseline(baseline,{origin,agentId,projectId,tasks,beforeMutation:guard});
+      const prepared=await previewMasterBatch({origin,agentId,projectId,requestId,tasks,signer,beforeMutation:guard});
+      guard();
+      if(prepared.body.expected_master_epoch!==baseline.epoch)throw Error('WORKER_MATCHING_EPOCH_CHANGED');
+      const capacity=await inspectProjectCapacity({origin,agentId,projectId,signer,guard});
+      guard();
+      requireMasterBaseline({tasks,observed:baseline.observed,
+        current:inspectMasterBaseline({repoDir:baseline.repoDir,project:baseline.project})});
+      guard();
+      return buildWorkerMatchingReview({prepared,capacity,baselineSha:baseline.observed.baseline_sha});
     }finally{workerClaimBusy=false;}
   });
   ipcMain.handle('sutradhar:inspectMasterSourceHints',async(event,agentId,projectId,tasks)=>{
