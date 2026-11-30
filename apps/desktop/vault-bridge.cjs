@@ -194,6 +194,12 @@ function createSignerBridge(vault){
       expected=operation!=='plan-batch-projects'?['agent_id','expected_master_epoch','project_id']:['agent_id','expected_master_epoch'];
       if(!epoch||(operation!=='plan-batch-projects'&&(!id(payload.project_id)||/[\r\n]/.test(payload.project_id))))
         fail('VAULT_WORKER_ACTION_DENIED');
+    }else if(operation==='plan-batch-remote-baseline'){
+      uri='/v7/tasks/plan-batch/remote-baseline';
+      expected=['agent_id','expected_master_epoch','project_id','baseline_sha','tree_sha'];
+      const sha=x=>typeof x==='string'&&x.length===40&&/^[a-f0-9]{40}$/.test(x);
+      if(!epoch||!id(payload.project_id)||/[\r\n]/.test(payload.project_id)||
+         !sha(payload.baseline_sha)||!sha(payload.tree_sha))fail('VAULT_WORKER_ACTION_DENIED');
     }else if(['plan-batch-preview','plan-batch','plan-batch-receipt'].includes(operation)){
       uri='/v7/tasks/plan-batch'+(operation==='plan-batch-preview'?'/preview':operation==='plan-batch-receipt'?'/receipt':'');
       expected=['agent_id','project_id','request_id'];
