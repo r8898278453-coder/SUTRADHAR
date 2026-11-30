@@ -58,5 +58,66 @@ async function inspectProjectCapacity({origin,agentId,projectId,signer,fetcher=f
   const report=await request('POST',packet.uri,packet.headers,packet.body);
   return validateCapacity(report,{agentId,projectId,epoch:cluster.epoch});
 }
-module.exports={validateCapacity,inspectProjectCapacity};
+
+// Local matching against exact freshly checked preview and capacity. No
+// worker assignment, reservation, lease, task creation or dispatch occurs.
+function buildWorkerMatchingReview({prepared,capacity,baselineSha}){
+  const {analyzeMasterPlanningDraft}=require('./worker-claim.cjs');
+  const body=prepared?.body,preview=prepared?.review;
+  const reject=()=>{throw Error('WORKER_MATCHING_REVIEW_INVALID');};
+  if(!body||!preview||!id(body.agent_id)||!id(body.project_id)||!id(body.request_id)||
+     !Number.isSafeInteger(body.expected_master_epoch)||body.expected_master_epoch<1||
+     preview.epoch!==body.expected_master_epoch||preview.project_id!==body.project_id||
+     preview.request_id!==body.request_id||preview.automatic_execution_allowed!==false||
+     preview.semantic_discovery_verified!==false||preview.baseline_verified!==false||
+     typeof preview.preview_sha256!=='string'||preview.preview_sha256.length!==64||
+     !/^[a-f0-9]{64}$/.test(preview.preview_sha256)||
+     typeof baselineSha!=='string'||baselineSha.length!==40||!/^[a-f0-9]{40}$/.test(baselineSha))reject();
+  const graph=analyzeMasterPlanningDraft(body.tasks);
+  if(body.tasks.some(t=>t.baseline_sha!==baselineSha)||!Array.isArray(preview.tickets)||
+     !Array.isArray(preview.plan_order)||preview.tickets.length!==body.tasks.length||
+     preview.plan_order.length!==body.tasks.length||
+     JSON.stringify([...preview.plan_order].sort())!==JSON.stringify(body.tasks.map(t=>t.ticket_id).sort())||
+     preview.tickets.some((t,i)=>!t||t.ticket_id!==preview.plan_order[i]||t.version!==1||
+       !['READY','WAITING_AUTHORIZATION'].includes(t.status)||
+       t.owner_approval_required!==(t.status==='WAITING_AUTHORIZATION')))reject();
+  validateCapacity(capacity,{agentId:body.agent_id,projectId:body.project_id,epoch:body.expected_master_epoch});
+  const order=(a,b)=>a<b?-1:a>b?1:0;
+  const reservedNodes=new Set(capacity.workers.filter(w=>w.blockers.includes('LEADERSHIP_RESERVED')).map(w=>w.node_id.toLowerCase()));
+  const usedNodes=new Set();
+  // A project report may not contain every agent on a PC. Do not claim
+  // leadership-node isolation beyond the observed project membership.
+  const pool=capacity.workers.filter(w=>w.candidate_for_manual_review&&!reservedNodes.has(w.node_id.toLowerCase()))
+    .sort((a,b)=>order(a.agent_id,b.agent_id));
+  const tasks=new Map(body.tasks.map(t=>[t.ticket_id,t]));
+  const conflicts=new Set(graph.declared_conflicts.filter(c=>c.requires_review).flatMap(c=>c.ticket_ids));
+  const items=preview.tickets.map(t=>{
+    const task=tasks.get(t.ticket_id),blockers=[];
+    if(capacity.truncated)blockers.push('CAPACITY_SNAPSHOT_TRUNCATED');
+    if(t.owner_approval_required||['HIGH','CORE'].includes(task.risk)||task.contract_keys.length)
+      blockers.push('OWNER_OR_PROTECTED_REVIEW_REQUIRED');
+    if(task.dependencies.length)blockers.push('DEPENDENCY_OR_UPSTREAM_BASELINE_REVIEW_REQUIRED');
+    if(conflicts.has(t.ticket_id))blockers.push('UNRESOLVED_DECLARED_CONFLICT');
+    let candidate=null;
+    if(!blockers.length){
+      const worker=pool.find(w=>!usedNodes.has(w.node_id.toLowerCase()));
+      if(worker){
+        usedNodes.add(worker.node_id.toLowerCase());
+        candidate={agent_id:worker.agent_id,node_id:worker.node_id};
+      }else blockers.push('NO_UNUSED_OBSERVED_CANDIDATE_PC');
+    }
+    return {ticket_id:t.ticket_id,preview_status:t.status,candidate_for_manual_review:candidate,blockers};
+  });
+  const suggested=items.filter(t=>t.candidate_for_manual_review!==null).length;
+  return {schema:'SUTRADHAR_WORKER_MATCHING_REVIEW_V1',agent_id:body.agent_id,project_id:body.project_id,
+    request_id:body.request_id,epoch:body.expected_master_epoch,baseline_sha:baselineSha,
+    preview_sha256:preview.preview_sha256,capacity_observed_at_ms:capacity.observed_at_ms,
+    capacity_truncated:capacity.truncated,task_count:items.length,suggested_count:suggested,
+    deferred_count:items.length-suggested,items,read_only:true,one_suggestion_per_observed_pc:true,
+    leadership_node_isolation_verified:false,remote_freshness_verified:false,semantic_discovery_verified:false,
+    provider_capacity_verified:false,hardware_capacity_verified:false,task_claimability_verified:false,
+    automatic_assignment_allowed:false,automatic_admission_allowed:false,automatic_execution_allowed:false};
+}
+module.exports={validateCapacity,inspectProjectCapacity,buildWorkerMatchingReview};
+
 
