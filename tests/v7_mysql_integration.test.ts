@@ -670,7 +670,25 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
       assert.equal((await b.signed('/v7/tasks/plan-batch/project',{...exactProjectBody,agent_id:b.agent_id})).code,409);
       assert.equal((await a.signed('/v7/tasks/plan-batch/project',{...exactProjectBody,expected_master_epoch:expected_master_epoch+1})).code,409);
       assert.equal((await a.signed('/v7/tasks/plan-batch/project',{...exactProjectBody,arbitrary:true})).code,400);
+      const capacity=()=>a.signed('/v7/tasks/plan-batch/capacity',exactProjectBody);
+      const emptyCapacity=await capacity();
+      assert.equal(emptyCapacity.code,200,JSON.stringify(emptyCapacity.body));
+      assert.equal(emptyCapacity.body.observed_agent_count,0);
+      assert.equal(emptyCapacity.body.automatic_assignment_allowed,false);
+      assert.equal(emptyCapacity.body.task_claimability_verified,false);
+      assert.equal((await b.signed('/v7/tasks/plan-batch/capacity',{...exactProjectBody,agent_id:b.agent_id})).code,409);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/capacity',{...exactProjectBody,expected_master_epoch:expected_master_epoch+1})).code,409);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/capacity',{...exactProjectBody,project_id:'project_missing_001'})).code,404);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/capacity',{...exactProjectBody,project_id:project_id.toUpperCase()})).code,404);
+      assert.equal((await a.signed('/v7/tasks/plan-batch/capacity',{...exactProjectBody,assign:true})).code,400);
       await owner('GRANT_PROJECT_AGENT',{project_id,agent_id:b.agent_id,can_develop:true});
+      const observedCapacity=await capacity();
+      assert.equal(observedCapacity.code,200,JSON.stringify(observedCapacity.body));
+      assert.equal(observedCapacity.body.observed_agent_count,1);
+      assert.equal(observedCapacity.body.workers[0].agent_id,b.agent_id);
+      assert.equal(observedCapacity.body.read_only,true);
+      assert.equal(observedCapacity.body.hardware_capacity_verified,false);
+      assert.equal(observedCapacity.body.provider_capacity_verified,false);
       const task=(suffix:string,scope:string,deps:string[]=[],contract_keys:string[]=[])=>({
         ticket_id:'ticket_batch_'+suffix,baseline_sha:'a'.repeat(40),branch_name:'ai/batch_'+suffix,
         title:'Batch fixture '+suffix,description:'Review scoped implementation '+suffix,
