@@ -45,6 +45,15 @@ function validateTree(pkg,lock,app){
       reject('NON_NPM_REGISTRY_DEPENDENCY');
     if(typeof meta.integrity!=='string'||!/^(?:sha512|sha384|sha256)-[A-Za-z0-9+/=]+$/.test(meta.integrity))
       reject('MISSING_PACKAGE_INTEGRITY');
+    // Known Windows batch-spawn advisory GHSA-ghv9-86vm-4v8m.
+    // Use the reviewed compatible repaired version as the local floor;
+    // remote npm audit remains independently mandatory.
+    if(app==='desktop'&&/(?:^|\/)node_modules\/cross-spawn$/.test(name)){
+      const parts=/^(\d+)\.(\d+)\.(\d+)$/.exec(meta.version);
+      if(!parts||Number(parts[1])<7||(Number(parts[1])===7&&
+         (Number(parts[2])<1||(Number(parts[2])===1&&Number(parts[3])<2))))
+        reject('WINDOWS_CROSS_SPAWN_REVIEWED_FLOOR_REQUIRED');
+    }
     count++;
   }
   if(count===0)reject('EMPTY_DEPENDENCY_TREE');
