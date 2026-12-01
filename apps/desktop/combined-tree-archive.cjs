@@ -9,7 +9,8 @@ function allowedPath(p){
      p.startsWith('/')||p.split('/').some(x=>!x||x==='.'||x==='..'||x.endsWith('.')||
        /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(x)))return false;
   const parts=p.toLowerCase().split('/'),last=parts.at(-1);
-  if(parts.some(x=>['.git','.gitattributes','.gitmodules','.lfsconfig','secrets','.sutradhar_state','node_modules'].includes(x)))return false;
+  if(parts.some((x,i)=>['.git','.gitattributes','.gitmodules','.lfsconfig','secrets','.sutradhar_state','node_modules'].includes(x)||
+    x==='.env'||(x.startsWith('.env.')&&(x!=='.env.example'||i!==parts.length-1))))return false;
   if(last==='.env'||last.startsWith('.env.')&&last!=='.env.example'||
      /\.(pem|key|p12|pfx|sqlite|db)$/i.test(last))return false;
   return true;
