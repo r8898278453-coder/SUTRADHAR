@@ -26,7 +26,7 @@
 <div><label for="combined-grant-node">Independent QA PC ID</label><input id="combined-grant-node" maxlength="100" autocomplete="off" spellcheck="false"></div>
 <div><label for="combined-grant-image">Reviewed common QA image SHA-256</label><input id="combined-grant-image" maxlength="64" autocomplete="off" spellcheck="false"></div></div>
 <label for="combined-grant-proof">Exact local combined-tree proof JSON</label><textarea id="combined-grant-proof" maxlength="16000" rows="5" spellcheck="false" autocomplete="off"></textarea>
-<div class="flex"><button id="combined-grant-inspect" class="outline" type="button">Inspect current grant</button></div>
+<div class="flex"><button id="combined-grant-inspect" class="outline" type="button">Inspect current grant</button><button id="combined-grant-download" class="outline" type="button" disabled>Save grant-review JSON for QA PC</button></div>
 <pre id="combined-grant-status" role="status" aria-live="polite">No grant observation.</pre>
 <label><input id="combined-grant-reviewed" type="checkbox" disabled> I independently reviewed the exact manifest, local archive/tree proof, QA device and image, or the current hold. No execution or merge is authorized.</label>
 <label><input id="combined-grant-reconciled" type="checkbox" disabled> For a reserved start only: I reconciled the local attempt, verified no process remains active and preserved its evidence. This is not a QA pass.</label>
