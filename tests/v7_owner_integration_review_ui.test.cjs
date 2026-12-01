@@ -69,7 +69,7 @@ test('stale asynchronous upstream and combined responses discarded after selecti
 test('ready combined manifest is displayed as preparation only, with exact candidate and excluded nodes',async()=>{
   const d=hold(),items=d.items.map((x,i)=>({...x,status:'INTEGRATING',blockers:[],
     candidate_head_sha:(i?'d':'c').repeat(40),candidate_tree_sha:(i?'f':'e').repeat(40),
-    developer_node_id:'node_dev_'+i,individual_qa:{evidence_sha256:hash,qa_agent_id:'agent_qa_'+i,qa_node_id:'node_qa_'+i}}));
+    developer_node_id:'node_dev_'+i,individual_qa:{evidence_sha256:hash,bundle_sha256:hash,archive_sha256:hash,image_sha256:hash,qa_agent_id:'agent_qa_'+i,qa_node_id:'node_qa_'+i}}));
   const excluded=items.map(t=>t.developer_node_id);
   const ready={...d,state:'PREPARATION_REVIEW_READY',items,excluded_combined_qa_node_ids:excluded,manifest_sha256:hash,
     manifest:{schema:'SUTRADHAR_COMBINED_QA_PREPARATION_V1',project_id:p,epoch:7,baseline_sha:sha,candidates:items,excluded_combined_qa_node_ids:excluded}};
