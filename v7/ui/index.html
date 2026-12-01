@@ -19,6 +19,20 @@
 <p id="leadership-safety-details">No recovery approval is implied. This displays Central MySQL observations only; it never elects a Master or restarts a PC.</p>
 <small>Distinct enrolled node IDs are not proof of separate physical Windows machines. Verify actual PCs, active work and Git reconciliation independently.</small>
 </section>
+<section class="panel owner" aria-labelledby="combined-grant-title">
+<div class="panelhead"><h2 id="combined-grant-title">Combined QA — controlled authorization intent</h2><strong>One cluster-wide hold</strong></div>
+<p>Inspect the durable grant, then paste the exact local combined-tree proof (with exported archive digest). Independently review the current Central manifest and original QA evidence. This version reserves an intent only; no sandbox execution, QA pass or merge permission is granted.</p>
+<div class="formgrid"><div><label for="combined-grant-agent">Independent QA agent ID</label><input id="combined-grant-agent" maxlength="100" autocomplete="off" spellcheck="false"></div>
+<div><label for="combined-grant-node">Independent QA PC ID</label><input id="combined-grant-node" maxlength="100" autocomplete="off" spellcheck="false"></div>
+<div><label for="combined-grant-image">Reviewed common QA image SHA-256</label><input id="combined-grant-image" maxlength="64" autocomplete="off" spellcheck="false"></div></div>
+<label for="combined-grant-proof">Exact local combined-tree proof JSON</label><textarea id="combined-grant-proof" maxlength="16000" rows="5" spellcheck="false" autocomplete="off"></textarea>
+<div class="flex"><button id="combined-grant-inspect" class="outline" type="button">Inspect current grant</button></div>
+<pre id="combined-grant-status" role="status" aria-live="polite">No grant observation.</pre>
+<label><input id="combined-grant-reviewed" type="checkbox" disabled> I independently reviewed the exact manifest, local archive/tree proof, QA device and image, or the current hold. No execution or merge is authorized.</label>
+<label><input id="combined-grant-reconciled" type="checkbox" disabled> For a reserved start only: I reconciled the local attempt, verified no process remains active and preserved its evidence. This is not a QA pass.</label>
+<div class="flex"><button id="combined-grant-authorize" type="button" disabled>Authorize combined QA intent</button><button id="combined-grant-cancel" type="button" class="danger" disabled>Cancel unused grant</button><button id="combined-grant-close" type="button" class="danger" disabled>Close reconciled start hold</button></div>
+<small>Five-minute start window; an expired grant remains a hold until cancelled. A reserved start remains a hold until explicit reconciliation. A lost response requires fresh readback; never automatically retry. Copy only the grant-review JSON to the intended QA PC.</small>
+</section>
 <section class="panel owner" aria-labelledby="combined-qa-title">
 <div class="panelhead"><h2 id="combined-qa-title">Combined independent QA — preparation review</h2><strong>Read only</strong></div>
 <p>Select two to ten admitted candidates from one project. Central checks their exact individual QA receipts, approved evidence, common baseline and declared resource conflicts. No combined tree is built or tested by this review.</p>
