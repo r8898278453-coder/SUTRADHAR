@@ -1834,6 +1834,7 @@ function grantControls(){
   const state=grantView?.grant?.state;
   let valid=false;try{combinedGrantPayload();valid=true;}catch{}
   for(const f of [...grantFields,'inspect'])$('combined-grant-'+f).disabled=grantBusy;
+  $('combined-grant-download').disabled=!live||state!=='AUTHORIZED'||grantView.expired||grantView.stale_epoch;
   $('combined-grant-reviewed').disabled=!live;
   $('combined-grant-reconciled').disabled=!live||state!=='START_RESERVED';
   const consent=live&&$('combined-grant-reviewed').checked;
@@ -1926,3 +1927,11 @@ async function submitCombinedGrant(action){
   finally{if(current()){grantBusy=false;grantControls();}}
 }
 for(const action of ['authorize','cancel','close'])$('combined-grant-'+action).onclick=()=>submitCombinedGrant(action);
+
+$('combined-grant-download').onclick=()=>{
+  grantControls();if($('combined-grant-download').disabled)return;
+  const blob=new Blob([JSON.stringify(grantView,null,2)+'\n'],{type:'application/json'});
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  try{a.href=url;a.download='combined-qa-grant-'+grantView.grant.grant_id+'.json';a.click();}
+  finally{setTimeout(()=>URL.revokeObjectURL(url),0);}
+};
