@@ -85,7 +85,7 @@ async function loadStatus(){
     get('workerQAInspect').disabled=!approvedReadOnly;
     get('workerCombinedGrantCheck').disabled=!approvedReadOnly||combinedGrantChecking;
     if(combinedGrantObservation&&(!approvedReadOnly||Number(s.centralReport?.epoch)!==combinedGrantObservation.epoch||s.centralReport?.phase!=='READY'||
-       Date.now()-combinedGrantObservation.receivedAt>=60000||
+       Date.now()-combinedGrantObservation.receivedAt>=combinedGrantObservation.ttlMs||
        get('workerAgent').value!==combinedGrantObservation.agent))clearCombinedGrantCheck('Grant observation expired or identity changed. Inspect again.');
     get('workerQARun').disabled=!approvedReadOnly||!s.qaRunnerConfigured;
     get('workerQARecover').disabled=!approvedReadOnly||!s.qaRunnerConfigured;
@@ -1156,7 +1156,7 @@ get('workerCombinedGrantCheck').addEventListener('click',async()=>{
        !Number.isSafeInteger(r.epoch)||r.epoch<1||!Number.isSafeInteger(r.observed_at_ms)||
        !Number.isSafeInteger(r.expires_at_ms)||r.expires_at_ms<=r.observed_at_ms)
       throw Error('Invalid grant observation');
-    combinedGrantObservation={agent,epoch:r.epoch,receivedAt:Date.now()};
+    combinedGrantObservation={agent,epoch:r.epoch,receivedAt:Date.now(),ttlMs:Math.min(60000,r.expires_at_ms-r.observed_at_ms)};
     get('workerCombinedGrantStatus').textContent='Point-in-time Central grant check only. Archive bytes NOT checked. No start reservation, execution, QA pass or merge.\n'+JSON.stringify(r,null,2);
   }catch{if(combinedGrantRevision===revision)clearCombinedGrantCheck('Grant check blocked or unavailable. Ask Owner to inspect current grant.');}
   finally{combinedGrantChecking=false;await loadStatus();}
