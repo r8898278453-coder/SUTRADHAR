@@ -56,6 +56,7 @@ export function buildAdmittedSchedule(input:ScheduleInput){
     if(live&&!unrevoked)fail();
     const keys=contract(row.ticket_id),blockers:string[]=[],recovery:string[]=[];
     if(capped)blockers.push('OBSERVATION_TRUNCATED');
+    if(row.assignment_held!==undefined&&bit(row.assignment_held))blockers.push('OWNER_ASSIGNMENT_HELD');
     if(row.status!=='READY')blockers.push('TASK_NOT_READY');
     if(outstanding)blockers.push('DEPENDENCY_NOT_DONE');
     // DONE does not prove the immutable baseline contains the upstream change.
