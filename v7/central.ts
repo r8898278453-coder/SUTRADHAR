@@ -15,6 +15,7 @@ import {createVerifiedDraftPr,inspectVerifiedDraftPr} from '../github_pr_creator
 import {inspectGitRemote} from './git_remote.ts';
 import {inspectRemoteBaseline} from './remote_baseline.ts';
 import {collectUpstreamEvidence,observeUpstreamBaseline,UPSTREAM_LIMIT} from './upstream_baseline.ts';
+import {buildCombinedQaReview,parseCombinedTicketIds} from './combined_qa_review.ts';
 import {inspectGithubPrReview} from './pr_review.ts';
 import {chooseLeader,chooseBackups,firstElectionOpen,ID_RE,SHA_RE,safeScope,scopesOverlap,digest,validTaskBranch,isProtectedScope,parseContractKeys,contractReservationConflicts,orderTaskBatch} from './rules.ts';
 import {checkMaintenanceIntent,checkDrainStart} from './maintenance.ts';
@@ -1032,6 +1033,54 @@ app.post('/v7/nodes/enroll',jsonRoute(async req=>{
 }));
 // Independent, Owner-initiated, read-only upstream ancestry review. No
 // DB transaction spans the GitHub reads; compare exact ledger before/after.
+// Read-only preparation manifest; no Git object construction, QA or merge.
+app.post('/v7/owner/combined-qa-review',jsonRoute(async req=>{
+  admin(req);const d=req.body;
+  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join('|')!=='project_id|ticket_ids')
+    return fault('COMBINED_QA_SELECTION_INVALID',400);
+  const projectId=requireId(d.project_id);
+  let ticketIds:string[];
+  try{ticketIds=parseCombinedTicketIds(d.ticket_ids);}catch{return fault('COMBINED_QA_SELECTION_INVALID',400);}
+  return transaction(async c=>{
+    const ld=await leader(c);
+    const project=await one(c,'SELECT project_id,repository,base_branch,version FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[projectId]);
+    if(!project||project.project_id!==projectId)return fault('PROJECT_NOT_FOUND',404);
+    const placeholders=ticketIds.map(()=>'?').join(',');
+    const tickets=await rows(c,
+      'SELECT t.ticket_id,t.project_id,t.status,t.risk,t.version,t.baseline_sha,t.branch_name,t.candidate_head_sha,t.candidate_tree_sha,t.worker_agent_id,t.scopes_json,'+
+      'a.node_id AS developer_node_id,(SELECT COUNT(*) FROM v7_dependencies d WHERE d.ticket_id=t.ticket_id) AS dependency_count,'+
+      'EXISTS(SELECT 1 FROM v7_git_jobs j WHERE j.ticket_id=t.ticket_id) AS has_git_job '+
+      'FROM v7_tickets t LEFT JOIN v7_agents a ON a.agent_id=t.worker_agent_id WHERE t.project_id=? AND t.ticket_id IN ('+placeholders+') ORDER BY t.ticket_id',
+      [projectId,...ticketIds]);
+    if(tickets.length!==ticketIds.length||ticketIds.some(id=>!tickets.some(t=>t.ticket_id===id&&t.project_id===projectId)))
+      return fault('COMBINED_QA_TICKET_NOT_FOUND',404);
+    const receipts=await rows(c,
+      'SELECT q.receipt_id,q.ticket_id,q.agent_id,q.head_sha,q.tree_sha,q.passed,q.evidence_sha256,q.evidence_ref,a.node_id AS qa_node_id '+
+      'FROM v7_qa_receipts q JOIN v7_tickets t ON t.ticket_id=q.ticket_id LEFT JOIN v7_agents a ON a.agent_id=q.agent_id '+
+      'WHERE q.ticket_id IN ('+placeholders+') AND q.head_sha=t.candidate_head_sha AND q.tree_sha=t.candidate_tree_sha '+
+      'ORDER BY q.ticket_id,q.receipt_id LIMIT 101',ticketIds);
+    const approvals=await rows(c,'SELECT proposal_id,ticket_id,kind,state,justification FROM v7_approvals '+
+      'WHERE ticket_id IN ('+placeholders+') AND kind="QA_EVIDENCE_REVIEW" AND state="APPROVED" ORDER BY ticket_id,proposal_id LIMIT 101',ticketIds);
+    if(receipts.length>100||approvals.length>100)return fault('COMBINED_QA_EVIDENCE_LIMIT',423);
+    const declarations=await taskContractDeclarations(c,ticketIds);
+    const enriched=[];
+    for(const t of tickets){
+      const attempt=await latestProviderAttempt(c,t.ticket_id);
+      enriched.push({...t,open_provider_attempt:Boolean(attempt&&attempt.state!=='CLOSED')});
+    }
+    const masterReady=!ld.paused&&ld.phase==='READY'&&await approvedMasterLease(c,ld);
+    let review:ReturnType<typeof buildCombinedQaReview>;
+    try{review=buildCombinedQaReview({projectId,repository:project.repository,baseBranch:project.base_branch,
+      projectVersion:Number(project.version),epoch:Number(ld.epoch),masterReady,ticketIds,rows:enriched,declarations,receipts,approvals});}
+    catch{return fault('COMBINED_QA_LEDGER_INVALID',423);}
+    // A ready manifest must not outlive the Master lease even during this read.
+    if(review.manifest&&!await approvedMasterLease(c,ld))return fault('COMBINED_QA_OBSERVATION_EXPIRED',409);
+    const result={schema:'SUTRADHAR_COMBINED_QA_REVIEW_V1',project_id:projectId,epoch:Number(ld.epoch),
+      observed_at_ms:await dbNow(c),...review};
+    if(Buffer.byteLength(JSON.stringify(result),'utf8')>60000)return fault('COMBINED_QA_RESPONSE_LIMIT',423);
+    return result;
+  });
+}));
 app.get('/v7/owner/upstream-baseline/:ticketId',jsonRoute(async req=>{
   admin(req);const ticketId=requireId(req.params.ticketId);
   const snapshot=()=>transaction(async c=>{
