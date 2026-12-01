@@ -14,6 +14,7 @@ import {verifyGitHubMergeEvidence} from '../github_merge_verifier.ts';
 import {createVerifiedDraftPr,inspectVerifiedDraftPr} from '../github_pr_creator.ts';
 import {inspectGitRemote} from './git_remote.ts';
 import {inspectRemoteBaseline} from './remote_baseline.ts';
+import {collectUpstreamEvidence,observeUpstreamBaseline,UPSTREAM_LIMIT} from './upstream_baseline.ts';
 import {inspectGithubPrReview} from './pr_review.ts';
 import {chooseLeader,chooseBackups,firstElectionOpen,ID_RE,SHA_RE,safeScope,scopesOverlap,digest,validTaskBranch,isProtectedScope,parseContractKeys,contractReservationConflicts,orderTaskBatch} from './rules.ts';
 import {checkMaintenanceIntent,checkDrainStart} from './maintenance.ts';
@@ -1028,6 +1029,43 @@ app.post('/v7/nodes/enroll',jsonRoute(async req=>{
     await event(c,'NODE_ENROLL_REQUEST','enrollment',0,node_id);
     return {accepted:true,node_id,state:'PENDING',owner_approval_required:true};
   });
+}));
+// Independent, Owner-initiated, read-only upstream ancestry review. No
+// DB transaction spans the GitHub reads; compare exact ledger before/after.
+app.get('/v7/owner/upstream-baseline/:ticketId',jsonRoute(async req=>{
+  admin(req);const ticketId=requireId(req.params.ticketId);
+  const snapshot=()=>transaction(async c=>{
+    const ld=await leader(c);
+    const t=await one(c,'SELECT ticket_id,project_id,baseline_sha,status,version FROM v7_tickets WHERE ticket_id=?',[ticketId]);
+    if(!t||t.ticket_id!==ticketId)return fault('TASK_NOT_FOUND',404);
+    const p=await one(c,'SELECT project_id,repository,base_branch,version FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[t.project_id]);
+    if(!p||p.project_id!==t.project_id)return fault('PROJECT_NOT_FOUND',404);
+    const evidence=await rows(c,
+      'SELECT d.dependency_id,dep.ticket_id,dep.project_id,dep.version,dep.status,dep.branch_name,dep.candidate_head_sha,dep.candidate_tree_sha,'+
+      'j.state AS job_state,j.remote_head_sha,j.remote_tree_sha,j.pr_number,j.pr_url,g.receipt_json,'+
+      'EXISTS(SELECT 1 FROM v7_qa_receipts q WHERE q.ticket_id=dep.ticket_id AND q.passed=1 AND q.head_sha=dep.candidate_head_sha AND q.tree_sha=dep.candidate_tree_sha) AS qa_passed '+
+      'FROM v7_dependencies d LEFT JOIN v7_tickets dep ON dep.ticket_id=d.dependency_id '+
+      'LEFT JOIN v7_git_jobs j ON j.ticket_id=dep.ticket_id LEFT JOIN v7_git_receipts g ON g.ticket_id=dep.ticket_id '+
+      'WHERE d.ticket_id=? ORDER BY d.dependency_id LIMIT 11',[ticketId]);
+    if(evidence.length>UPSTREAM_LIMIT)return fault('UPSTREAM_DEPENDENCY_LIMIT',423);
+    let dependencies:ReturnType<typeof collectUpstreamEvidence>;
+    try{dependencies=collectUpstreamEvidence(t.project_id,p.repository,evidence);}
+    catch{return fault('UPSTREAM_LEDGER_INVALID',423);}
+    return {identity:{ticket_id:ticketId,project_id:t.project_id,baseline_sha:t.baseline_sha,ticket_status:t.status,
+      ticket_version:Number(t.version),repository:p.repository,base_branch:p.base_branch,project_version:String(p.version),
+      epoch:Number(ld.epoch),master_agent_id:ld.master_agent_id,phase:ld.phase,paused:Boolean(ld.paused),dependencies},
+      observed_at_ms:await dbNow(c)};
+  });
+  const before=await snapshot(),i=before.identity;
+  const result=await observeUpstreamBaseline({repo:i.repository,branch:i.base_branch,baseline:i.baseline_sha,
+    evidence:i.dependencies,token:process.env.SUTRADHAR_GITHUB_BASELINE_READ_TOKEN||''});
+  const after=await snapshot();
+  if(JSON.stringify(before.identity)!==JSON.stringify(after.identity))return fault('UPSTREAM_OBSERVATION_CHANGED',409);
+  if(after.observed_at_ms<before.observed_at_ms||after.observed_at_ms-before.observed_at_ms>60000)
+    return fault('UPSTREAM_OBSERVATION_EXPIRED',409);
+  return {schema:'SUTRADHAR_UPSTREAM_BASELINE_REVIEW_V1',ticket_id:ticketId,project_id:i.project_id,
+    ticket_version:i.ticket_version,ticket_status:i.ticket_status,epoch:i.epoch,repository:i.repository,
+    base_branch:i.base_branch,baseline_sha:i.baseline_sha,observed_at_ms:after.observed_at_ms,read_only:true,...result};
 }));
 app.get('/v7/owner/assignment/:ticketId',jsonRoute(async req=>{
   admin(req);const ticketId=requireId(req.params.ticketId);
