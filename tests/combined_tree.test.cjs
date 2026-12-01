@@ -153,3 +153,74 @@ withFixture('prepared evidence cannot acquire execution or merge authority',f=>{
   assert.throws(()=>validatePreparation({...f.report,state:'HOLD'},f.opts.expectedDigest),/COMBINED_TREE_PREPARATION_INVALID/);
   assert.throws(()=>validatePreparation(f.report,'f'.repeat(64)),/COMBINED_TREE_PREPARATION_INVALID/);
 });
+
+const {buildCombinedArchive,allowedPath}=require('../apps/desktop/combined-tree-archive.cjs');
+function inspectUstar(raw){
+  const out=new Map();let i=0;
+  while(i+512<=raw.length){
+    const header=raw.subarray(i,i+512);
+    if(header.every(x=>x===0)){assert.equal(raw.length-i,1024);assert.ok(raw.subarray(i).every(x=>x===0));return out;}
+    const str=(start,n)=>header.subarray(start,start+n).toString('ascii').replace(/\0.*$/,'');
+    const number=(start,n)=>parseInt(str(start,n).trim(),8);
+    assert.equal(str(257,6),'ustar');assert.equal(str(263,2),'00');assert.equal(header[156],48);
+    const check=Buffer.from(header);check.fill(32,148,156);assert.equal(check.reduce((a,b)=>a+b,0),number(148,8));
+    assert.equal(number(108,8),0);assert.equal(number(116,8),0);assert.equal(number(136,12),0);
+    const prefix=str(345,155),p=(prefix?prefix+'/':'')+str(0,100),size=number(124,12),start=i+512;
+    assert.ok(!out.has(p));out.set(p,{mode:number(100,8),data:raw.subarray(start,start+size)});
+    i=start+Math.ceil(size/512)*512;
+  }
+  throw Error('missing tar terminator');
+}
+withFixture('explicit archive export contains exact deterministic verified raw blobs, no overwrite',f=>{
+  const a=path.join(f.tmp,'combined-a.tar'),b=path.join(f.tmp,'combined-b.tar');
+  const r=constructCombinedTree({...f.opts,archivePath:a});
+  const raw=fs.readFileSync(a),tar=inspectUstar(raw);
+  assert.equal(r.archive_sha256,digest(raw));assert.equal(r.archive_size_bytes,raw.length);
+  assert.equal(r.archive_format,'USTAR_RAW_GIT_BLOBS_V1');assert.equal(tar.size,r.tree_entry_count);flags(r);
+  assert.deepEqual([...tar.keys()],['README.md','src/add_0.ts','src/add_1.ts','src/file_0.ts','src/file_1.ts']);
+  assert.equal(tar.get('src/file_0.ts').data.toString(),'export const value=1;\n');
+  assert.equal(tar.get('src/file_1.ts').data.toString(),'export const value=2;\n');
+  assert.equal(tar.get('src/add_1.ts').data.toString(),'export const added=1;\n');
+  const second=constructCombinedTree({...f.opts,archivePath:b,candidateBundles:[...f.opts.candidateBundles].reverse()});
+  assert.deepEqual(second,r);assert.deepEqual(fs.readFileSync(b),raw);
+  assert.throws(()=>constructCombinedTree({...f.opts,archivePath:a}),/COMBINED_TREE_ARCHIVE_OUTPUT_EXISTS/);
+  assert.deepEqual(fs.readFileSync(a),raw);
+},{additions:true});
+withFixture('archive is opt-in, CLI archive output must be explicitly supplied',f=>{
+  const reportFile=path.join(f.tmp,'report.json'),out=path.join(f.tmp,'combined.tar');
+  fs.writeFileSync(reportFile,JSON.stringify(f.report));
+  const args=[reportFile,f.opts.expectedDigest,f.opts.baselineBundle,...f.opts.candidateBundles];
+  const proof=main(args);assert.equal(proof.archive_sha256,null);assert.equal(fs.existsSync(out),false);
+  const result=main(['--archive',out,...args]);assert.equal(result.archive_sha256,digest(fs.readFileSync(out)));
+  assert.throws(()=>main(['--archive','',...args]),/COMBINED_TREE_CLI_ARGUMENTS/);
+});
+function blobFixture(data){
+  const sha=crypto.createHash('sha1').update('blob '+data.length+'\0').update(data).digest('hex');
+  return {sha,raw:Buffer.concat([Buffer.from(sha+' blob '+data.length+'\n'),data,Buffer.from('\n')]),sizes:new Map([[sha,data.length]])};
+}
+test('archive preserves binary bytes, repeated and zero-length blobs, executable mode and USTAR path prefix',()=>{
+  const data=Buffer.from([0,10,255,13,65]),f=blobFixture(data),long='a'.repeat(90)+'/'+'b'.repeat(40);
+  const entries=new Map([[long,{sha:f.sha,mode:'100755'}],['copy.bin',{sha:f.sha,mode:'100644'}]]);
+  const tar=inspectUstar(buildCombinedArchive(entries,f.raw,f.sizes));
+  assert.equal(tar.get(long).mode,0o755);assert.deepEqual(tar.get(long).data,data);assert.deepEqual(tar.get('copy.bin').data,data);
+  const empty=blobFixture(Buffer.alloc(0));
+  assert.equal(inspectUstar(buildCombinedArchive(new Map([['empty',{sha:empty.sha,mode:'100644'}]]),empty.raw,empty.sizes)).get('empty').data.length,0);
+});
+test('archive independently rehashes raw blob bytes and rejects malformed batch output',()=>{
+  const f=blobFixture(Buffer.from('abc')),entries=new Map([['file.txt',{sha:f.sha,mode:'100644'}]]);
+  const bad=Buffer.from(f.raw);bad[bad.length-2]=100;
+  assert.throws(()=>buildCombinedArchive(entries,bad,f.sizes),/COMBINED_TREE_ARCHIVE_BLOB_HASH_MISMATCH/);
+  assert.throws(()=>buildCombinedArchive(entries,Buffer.concat([f.raw,Buffer.from('extra')]),f.sizes),/COMBINED_TREE_ARCHIVE_BLOB_INVALID/);
+});
+for(const p of ['.env','src/.env.local','src/private.pem','src/id.key','src/CON/file','src/.git/config','src/.gitattributes',
+  'src/secrets/value','src/node_modules/a','src/data.db','../escape','/absolute','src/a.','src//bad'])
+  test('archive refuses unsafe path '+p,()=>{
+    assert.equal(allowedPath(p),false);
+    const f=blobFixture(Buffer.from('test'));
+    assert.throws(()=>buildCombinedArchive(new Map([[p,{sha:f.sha,mode:'100644'}]]),f.raw,f.sizes),/COMBINED_TREE_ARCHIVE_UNSAFE_PATH/);
+  });
+test('USTAR path length and nonregular modes fail closed',()=>{
+  const f=blobFixture(Buffer.from('data'));
+  assert.throws(()=>buildCombinedArchive(new Map([['a'.repeat(101),{sha:f.sha,mode:'100644'}]]),f.raw,f.sizes),/COMBINED_TREE_ARCHIVE_USTAR_PATH_LIMIT/);
+  assert.throws(()=>buildCombinedArchive(new Map([['link',{sha:f.sha,mode:'120000'}]]),f.raw,f.sizes),/COMBINED_TREE_ARCHIVE_MODE_INVALID/);
+});
