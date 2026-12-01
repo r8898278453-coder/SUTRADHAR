@@ -297,3 +297,26 @@ test('Master reconcile POST signer binds local agent, epoch, request ID and hash
     // still gates phase, ownership, epoch and the exact recovery manifest.
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('combined QA signer allows exact check only, no reserve-start or generic route',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sut-combined-grant-signer-'));
+  try{
+    const vault=createVault({safeStorage:safeStorage(),dir,platform:'win32'}),bridge=createSignerBridge(vault);
+    const pub=bridge.initialize({agent_ids:['agent_aaa']});
+    const body={agent_id:'agent_aaa',project_id:'project_aaa',grant_id:'combinedqa_'+'b'.repeat(32),expected_master_epoch:7,
+      archive_sha256:'a'.repeat(64),manifest_sha256:'b'.repeat(64),proof_sha256:'c'.repeat(64),image_sha256:'d'.repeat(64)};
+    const sign=(payload,operation='combined-qa-grant-check')=>bridge.signWorkerAction({agent_id:'agent_aaa',operation,payload});
+    const p=sign(body);
+    assert.equal(p.uri,'/v7/combined-qa/grant/check');assert.equal(p.body,JSON.stringify(body));
+    const canonical=[p.headers['x-sutradhar-timestamp'],p.headers['x-sutradhar-nonce'],'POST',p.uri,
+      crypto.createHash('sha256').update(p.body).digest('hex')].join('\n');
+    assert.equal(crypto.verify(null,Buffer.from(canonical),crypto.createPublicKey(pub.public_key_pem),
+      Buffer.from(p.headers['x-sutradhar-signature'],'base64')),true);
+    for(const patch of [{agent_id:'other_agent'},{grant_id:'wrong'},{expected_master_epoch:0},{archive_sha256:'bad'},
+      {manifest_sha256:'A'.repeat(64)},{proof_sha256:'bad'},{image_sha256:'bad'},{execute:true}])
+      assert.throws(()=>sign({...body,...patch}),/VAULT_WORKER_ACTION_DENIED/);
+    assert.throws(()=>sign(body,'combined-qa-grant-reserve-start'),/VAULT_WORKER_ACTION_DENIED/);
+    assert.throws(()=>bridge.sign({kind:'node_api',method:'POST',uri:'/v7/combined-qa/grant/reserve-start',body:JSON.stringify(body)}),
+      /VAULT_NODE_POST_CONTRACT_DENIED|VAULT_SIGN_REQUEST_DENIED/);
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
