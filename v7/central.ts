@@ -882,7 +882,7 @@ async function ownerCommand(c:PoolConnection,actor:string,body:any,onFresh?:()=>
     }else if(command==='AUTHORIZE_WORKER_ASSIGNMENT'){
       if(actor!=='owner:web')fault('ASSIGNMENT_WEB_OWNER_REQUIRED',403);
       if(!payload||Array.isArray(payload)||Object.keys(payload).sort().join('|')!==
-         'agent_id|baseline_sha|epoch|evidence_reviewed|node_id|no_execution_confirmed|project_id|ticket_id|ticket_version'||
+         'agent_id|baseline_sha|epoch|evidence_reviewed|no_execution_confirmed|node_id|project_id|ticket_id|ticket_version'||
          payload.evidence_reviewed!==true||payload.no_execution_confirmed!==true||
          !Number.isSafeInteger(payload.epoch)||payload.epoch<1||
          !Number.isSafeInteger(payload.ticket_version)||payload.ticket_version<1)
