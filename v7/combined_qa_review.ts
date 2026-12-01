@@ -51,7 +51,7 @@ export function buildCombinedQaReview(x:Input){
     if(row.has_git_job)blockers.push('EXISTING_GIT_PUBLICATION_REVIEW_REQUIRED');
     if(row.open_provider_attempt)blockers.push('PROVIDER_SESSION_REVIEW_REQUIRED');
     const receipts=x.receipts.filter(q=>q.ticket_id===ticket&&q.head_sha===row.candidate_head_sha&&q.tree_sha===row.candidate_tree_sha);
-    let qa:null|{receipt_id:string;qa_agent_id:string;qa_node_id:string;evidence_sha256:string;review_proposal_id:string}=null;
+    let qa:null|{receipt_id:string;qa_agent_id:string;qa_node_id:string;evidence_sha256:string;review_proposal_id:string;bundle_sha256:string;archive_sha256:string;image_sha256:string}=null;
     if(receipts.length!==1)blockers.push('EXACT_INDIVIDUAL_QA_RECEIPT_REQUIRED');
     else{
       const q=receipts[0];
@@ -71,8 +71,12 @@ export function buildCombinedQaReview(x:Input){
           }catch{return false;}
         });
         if(matches.length!==1)blockers.push('EXACT_OWNER_QA_REVIEW_REQUIRED');
-        else qa={receipt_id:q.receipt_id,qa_agent_id:q.agent_id,qa_node_id:q.qa_node_id,
-          evidence_sha256:q.evidence_sha256,review_proposal_id:matches[0].proposal_id};
+        else {
+          const proof=validatedStoredQaEvidence(typeof matches[0].justification==='string'?JSON.parse(matches[0].justification):matches[0].justification);
+          qa={receipt_id:q.receipt_id,qa_agent_id:q.agent_id,qa_node_id:q.qa_node_id,
+            evidence_sha256:q.evidence_sha256,review_proposal_id:matches[0].proposal_id,
+            bundle_sha256:proof.bundle_sha256,archive_sha256:proof.archive_sha256,image_sha256:proof.image_sha256};
+        }
       }
     }
     return {ticket_id:ticket,version:row.version,status:row.status,risk:row.risk,
