@@ -54,3 +54,15 @@ test('Desktop Electron and builder require exact version pins',()=>{
   badLocks.packages[''].devDependencies.electron='^45.3.1';
   assert.throws(()=>validateTree(bad,badLocks,'desktop'),/ELECTRON_AND_BUILDER_MUST_HAVE_EXACT_VERSION/);
 });
+
+test('Desktop critical Windows cross-spawn advisory floor covers direct and nested entries',()=>{
+  const p={name:'@sutradhar/desktop',version:'7.0.0-alpha.1',devDependencies:{electron:'45.3.1','electron-builder':'26.18.0'}};
+  const mk=(entry,version)=>({lockfileVersion:3,packages:{'':{name:p.name,version:p.version,devDependencies:p.devDependencies},
+    [entry]:{version,resolved:'https://registry.npmjs.org/cross-spawn/-/cross-spawn-'+version+'.tgz',
+      integrity:'sha512-'+Buffer.alloc(64,1).toString('base64')}}});
+  for(const entry of ['node_modules/cross-spawn','node_modules/builder-util/node_modules/cross-spawn']){
+    for(const v of ['6.0.5','7.0.0','7.0.6','7.1.0','7.1.1','7.1.2-beta.0'])
+      assert.throws(()=>validateTree(p,mk(entry,v),'desktop'),/WINDOWS_CROSS_SPAWN_REVIEWED_FLOOR_REQUIRED/);
+    for(const v of ['7.1.2','7.1.3','8.0.0'])assert.equal(validateTree(p,mk(entry,v),'desktop').packages,1);
+  }
+});
