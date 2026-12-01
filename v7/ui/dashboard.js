@@ -748,6 +748,7 @@ $('connect').onclick=async()=>{
   resetBatchRecovery('Owner session changed. Inspect exact original admission.',true);
   resetUsage('Owner session changed. Inspect ticket usage.',true);
   resetAssignment('Owner session changed. Inspect the assignment again.',true);
+  resetUpstreamReview('Owner session changed. Inspect the upstream baseline again.',true);
   key=$('key').value;$('key').value='';
   try{
     await refresh();
@@ -774,6 +775,7 @@ $('disconnect').onclick=()=>{
   resetBatchRecovery('Owner session changed. Inspect exact original admission.',true);
   resetUsage('Owner session changed. Inspect ticket usage.',true);
   resetAssignment('Owner session changed. Inspect the assignment again.',true);
+  resetUpstreamReview('Owner session changed. Inspect the upstream baseline again.',true);
   gitRecoverySnapshot=null;
   $('node-recovery-local-json').value='';$('node-recovery-pin').value='';
   invalidateOwnerRecoveryDisplay(
@@ -1674,3 +1676,63 @@ async function submitAssignment(cancel){
 }
 $('assignment-authorize').onclick=()=>submitAssignment(false);
 $('assignment-cancel').onclick=()=>submitAssignment(true);
+
+// Exact upstream ancestry review; independent of assignment and QA authority.
+let upstreamRevision=0,upstreamBusy=false;
+function resetUpstreamReview(message,clear=false){
+  upstreamRevision++;upstreamBusy=false;
+  if(clear)$('upstream-ticket').value='';
+  value('upstream-status',message);$('upstream-load').disabled=false;
+}
+function validateUpstreamReview(d,ticket){
+  const positive=x=>Number.isSafeInteger(x)&&x>0;
+  const id=x=>typeof x==='string'&&x.length>=3&&x.length<=100&&/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x)&&!/[\r\n]/.test(x);
+  const sha=x=>typeof x==='string'&&x.length===40&&/^[a-f0-9]{40}$/.test(x);
+  const errors=['UPSTREAM_LEDGER_REVIEW_REQUIRED','UPSTREAM_READ_TOKEN_NOT_CONFIGURED','UPSTREAM_BASELINE_NOT_REMOTE_TIP',
+    'UPSTREAM_BASELINE_TREE_INVALID','UPSTREAM_ANCESTRY_NOT_ESTABLISHED','UPSTREAM_REMOTE_READ_UNAVAILABLE'];
+  const blockers=['DEPENDENCY_IDENTITY_MISMATCH','DEPENDENCY_NOT_DONE','DEPENDENCY_GIT_JOB_EVIDENCE_MISSING',
+    'DEPENDENCY_QA_EVIDENCE_MISSING','DEPENDENCY_MERGE_RECEIPT_INVALID'];
+  if(!d||d.schema!=='SUTRADHAR_UPSTREAM_BASELINE_REVIEW_V1'||d.ticket_id!==ticket||
+     !id(d.project_id)||!sha(d.baseline_sha)||!positive(d.ticket_version)||!positive(d.observed_at_ms)||
+     !Number.isSafeInteger(d.epoch)||d.epoch<0||typeof d.ticket_status!=='string'||
+     typeof d.repository!=='string'||typeof d.base_branch!=='string'||
+     d.read_only!==true||d.upstream_content_verified!==false||d.combined_qa_verified!==false||
+     d.automatic_assignment_allowed!==false||d.automatic_execution_allowed!==false||d.claim_authorized!==false||
+     typeof d.remote_baseline_tip_matched!=='boolean'||!['NO_DEPENDENCIES','BLOCKED','ANCESTRY_MATCHED'].includes(d.state)||
+     !Array.isArray(d.dependencies)||d.dependencies.length>10||
+     new Set(d.dependencies.map(x=>String(x?.dependency_id).toLowerCase())).size!==d.dependencies.length||
+     (d.baseline_tree_sha!==null&&!sha(d.baseline_tree_sha))||
+     d.dependencies.some(x=>!x||!id(x.dependency_id)||(x.version!==null&&!positive(x.version))||
+       (x.status!==null&&typeof x.status!=='string')||(x.merge_sha!==null&&!sha(x.merge_sha))||
+       (x.blocker!==null&&!blockers.includes(x.blocker))||typeof x.ancestry_verified!=='boolean'||
+       (x.ancestry_verified&&(!sha(x.merge_sha)||x.status!=='DONE'||x.blocker!==null||!positive(x.version)))))
+    throw Error('UPSTREAM_REVIEW_INVALID');
+  if(d.state==='NO_DEPENDENCIES'&&(d.dependencies.length||d.error_code!==null||d.remote_baseline_tip_matched||d.baseline_tree_sha!==null))
+    throw Error('UPSTREAM_REVIEW_INVALID');
+  if(d.state==='ANCESTRY_MATCHED'&&(!d.dependencies.length||d.error_code!==null||!d.remote_baseline_tip_matched||
+       !sha(d.baseline_tree_sha)||d.dependencies.some(x=>!x.ancestry_verified)))throw Error('UPSTREAM_REVIEW_INVALID');
+  if(d.state==='BLOCKED'&&(!d.dependencies.length||!errors.includes(d.error_code)||
+       (d.remote_baseline_tip_matched!==sha(d.baseline_tree_sha))||
+       (!d.remote_baseline_tip_matched&&d.dependencies.some(x=>x.ancestry_verified))))throw Error('UPSTREAM_REVIEW_INVALID');
+  return d;
+}
+$('upstream-ticket').addEventListener('input',()=>resetUpstreamReview('Ticket changed. Inspect again.'));
+$('upstream-load').onclick=async()=>{
+  if(!key||upstreamBusy||$('dashboard').hidden)return;
+  const ticket=$('upstream-ticket').value;
+  resetUpstreamReview('Inspecting exact completed dependency receipts and remote ancestry…');
+  if(!assignmentId(ticket)){value('upstream-status','Enter exact ticket ID.');return;}
+  const session=ownerSessionVersion,originalKey=key,revision=++upstreamRevision;
+  const current=()=>key===originalKey&&ownerSessionVersion===session&&upstreamRevision===revision&&
+    !$('dashboard').hidden&&$('upstream-ticket').value===ticket;
+  upstreamBusy=true;$('upstream-load').disabled=true;
+  try{
+    const d=validateUpstreamReview(await request('/v7/owner/upstream-baseline/'+encodeURIComponent(ticket),{redirect:'error'}),ticket);
+    if(!current())return;
+    value('upstream-status',(d.state==='ANCESTRY_MATCHED'?
+      'Point-in-time ancestry matched. Upstream content may have changed or been reverted. Combined QA and claim authority NOT established.':
+      d.state==='NO_DEPENDENCIES'?'No direct dependencies declared; no remote observation performed.':'HOLD: upstream ancestry not fully established.')+
+      '\n'+JSON.stringify(d,null,2));
+  }catch{if(current())value('upstream-status','Upstream inspection unavailable or invalid. HOLD. No claim or execution authorized.');}
+  finally{if(current()){upstreamBusy=false;$('upstream-load').disabled=false;}}
+};
