@@ -116,3 +116,12 @@ test('manifest binds selected ticket versions and does not claim actual integrat
   assert.notEqual(buildCombinedQaReview(x).manifest_sha256,r.manifest_sha256);
   assert.equal(JSON.stringify(r).includes('src/file_'),false);flags(r);
 });
+
+test('combined preparation binds exact original individually tested bundle, archive and image hashes',()=>{
+  const x=fixture(),r=buildCombinedQaReview(x),proof=JSON.parse(x.approvals[0].justification);
+  assert.equal(r.items[0].individual_qa?.bundle_sha256,proof.bundle_sha256);
+  assert.equal(r.items[0].individual_qa?.archive_sha256,proof.archive_sha256);
+  assert.equal(r.items[0].individual_qa?.image_sha256,proof.image_sha256);
+  x.approvals[0].justification=JSON.stringify({...proof,bundle_sha256:hash(999)});
+  assert.notEqual(buildCombinedQaReview(x).manifest_sha256,r.manifest_sha256);
+});
