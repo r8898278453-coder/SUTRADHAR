@@ -1,6 +1,7 @@
 'use strict';
 // Explicit operator-run offline review. Never accepts URLs, starts tests,
-// writes a result into the source repository or creates a persistent Git ref.
+// creates a persistent Git ref. Explicit archive output must be directed
+// by the operator to a separate private evidence directory.
 const path=require('node:path');
 const {constructCombinedTree,readJson}=require('../../apps/desktop/combined-tree.cjs');
 function main(args){
