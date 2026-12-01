@@ -1781,7 +1781,8 @@ function validateCombinedQaReview(d,input){
        JSON.stringify(m.excluded_combined_qa_node_ids)!==JSON.stringify(d.excluded_combined_qa_node_ids)||
        d.items.some(t=>t.blockers.length||t.status!=='INTEGRATING'||t.baseline_sha!==m.baseline_sha||
          !sha(t.candidate_head_sha)||!sha(t.candidate_tree_sha)||!hash(t.contract_sha256)||!assignmentId(t.developer_node_id)||
-         !t.individual_qa||!hash(t.individual_qa.evidence_sha256)||!assignmentId(t.individual_qa.qa_agent_id)||
+         !t.individual_qa||!hash(t.individual_qa.evidence_sha256)||!hash(t.individual_qa.bundle_sha256)||
+         !hash(t.individual_qa.archive_sha256)||!hash(t.individual_qa.image_sha256)||!assignmentId(t.individual_qa.qa_agent_id)||
          !assignmentId(t.individual_qa.qa_node_id)||!d.excluded_combined_qa_node_ids.includes(t.developer_node_id)))
       throw Error('COMBINED_QA_RESPONSE_INVALID');
   }
