@@ -747,6 +747,7 @@ $('connect').onclick=async()=>{
   resetProviderRecovery('Owner session changed. Inspect current attempt.',true);
   resetBatchRecovery('Owner session changed. Inspect exact original admission.',true);
   resetUsage('Owner session changed. Inspect ticket usage.',true);
+  resetAssignment('Owner session changed. Inspect the assignment again.',true);
   key=$('key').value;$('key').value='';
   try{
     await refresh();
@@ -772,6 +773,7 @@ $('disconnect').onclick=()=>{
   resetProviderRecovery('Owner session changed. Inspect current attempt.',true);
   resetBatchRecovery('Owner session changed. Inspect exact original admission.',true);
   resetUsage('Owner session changed. Inspect ticket usage.',true);
+  resetAssignment('Owner session changed. Inspect the assignment again.',true);
   gitRecoverySnapshot=null;
   $('node-recovery-local-json').value='';$('node-recovery-pin').value='';
   invalidateOwnerRecoveryDisplay(
@@ -1576,3 +1578,99 @@ $('usage-save').onclick=async()=>{
   }catch{if(current())resetUsage('Reading not verified. Inspect current usage before any new decision. No automatic retry.');}
   finally{if(current()){usageBusy=false;usageControls();}}
 };
+
+// Exact worker assignment review; no automatic retry, dispatch or lease.
+let assignmentReview=null,assignmentBusy=false,assignmentRevision=0;
+const assignmentId=x=>typeof x==='string'&&x.length>=3&&x.length<=100&&/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x)&&!/[\r\n]/.test(x);
+const assignmentSha=x=>typeof x==='string'&&x.length===40&&/^[a-f0-9]{40}$/.test(x);
+const assignmentPositive=x=>Number.isSafeInteger(x)&&x>0;
+function assignmentControls(){
+  const d=assignmentReview,held=d?.assignment?.state==='AUTHORIZED';
+  const live=Boolean(key&&!$('dashboard').hidden&&!assignmentBusy&&d&&d.ticket_id===$('assignment-ticket').value);
+  for(const f of ['ticket','agent','node','load'])$('assignment-'+f).disabled=assignmentBusy;
+  $('assignment-reviewed').disabled=!live;
+  $('assignment-authorize').disabled=!live||held||d?.ticket_status!=='READY'||!$('assignment-reviewed').checked||
+    !assignmentId($('assignment-agent').value)||!assignmentId($('assignment-node').value);
+  $('assignment-cancel').disabled=!live||!held||!$('assignment-reviewed').checked;
+}
+function resetAssignment(message,clear=false){
+  assignmentRevision++;assignmentReview=null;assignmentBusy=false;
+  if(clear)for(const f of ['ticket','agent','node'])$('assignment-'+f).value='';
+  $('assignment-reviewed').checked=false;value('assignment-status',message);assignmentControls();
+}
+function validateAssignmentState(a,ticket){
+  if(!a||a.schema!=='SUTRADHAR_OWNER_ASSIGNMENT_V1'||a.ticket_id!==ticket||
+     typeof a.assignment_id!=='string'||a.assignment_id.length!==43||!/^assignment_[a-f0-9]{32}$/.test(a.assignment_id)||
+     !['AUTHORIZED','CANCELLED','CONSUMED'].includes(a.state)||
+     ![a.project_id,a.agent_id,a.node_id].every(assignmentId)||!assignmentSha(a.baseline_sha)||
+     !assignmentPositive(a.epoch)||!assignmentPositive(a.ticket_version)||
+     !assignmentPositive(a.issued_at_ms)||!assignmentPositive(a.expires_at_ms)||
+     a.expires_at_ms-a.issued_at_ms!==300000)throw Error('ASSIGNMENT_STATE_INVALID');
+  return a;
+}
+function validateAssignmentReview(d,ticket){
+  if(!d||d.schema!=='SUTRADHAR_OWNER_ASSIGNMENT_REVIEW_V1'||d.ticket_id!==ticket||
+     !assignmentId(d.project_id)||!assignmentSha(d.baseline_sha)||!assignmentPositive(d.ticket_version)||
+     !Number.isSafeInteger(d.epoch)||d.epoch<0||typeof d.ticket_status!=='string'||
+     typeof d.expired!=='boolean'||typeof d.stale!=='boolean'||d.read_only!==true||
+     d.automatic_execution_allowed!==false||d.lease_granted!==false)throw Error('ASSIGNMENT_REVIEW_INVALID');
+  if(d.assignment!==null){
+    const a=validateAssignmentState(d.assignment,ticket);
+    if(a.project_id!==d.project_id||(a.state!=='AUTHORIZED'&&(d.expired||d.stale)))throw Error('ASSIGNMENT_REVIEW_INVALID');
+  }else if(d.expired||d.stale)throw Error('ASSIGNMENT_REVIEW_INVALID');
+  return d;
+}
+function displayAssignment(d){
+  assignmentReview=d;$('assignment-reviewed').checked=false;
+  value('assignment-status','READ-ONLY — no execution permission. '+(d.expired||d.stale?'HOLD: explicit Owner cancellation required. ':'')+'\n'+JSON.stringify(d,null,2));
+  assignmentControls();
+}
+const fetchAssignment=t=>request('/v7/owner/assignment/'+encodeURIComponent(t),{redirect:'error'});
+$('assignment-ticket').addEventListener('input',()=>{if(!assignmentBusy)resetAssignment('Ticket changed. Inspect again.');});
+for(const f of ['agent','node'])$('assignment-'+f).addEventListener('input',()=>{
+  $('assignment-reviewed').checked=false;assignmentControls();
+});
+$('assignment-reviewed').addEventListener('change',assignmentControls);
+$('assignment-load').onclick=async()=>{
+  if(!key||assignmentBusy||$('dashboard').hidden)return;
+  const ticket=$('assignment-ticket').value;resetAssignment('Inspecting exact ticket…');
+  if(!assignmentId(ticket)){value('assignment-status','Enter an exact ticket ID.');return;}
+  const session=ownerSessionVersion,originalKey=key,revision=++assignmentRevision;
+  const current=()=>key===originalKey&&ownerSessionVersion===session&&assignmentRevision===revision&&!$('dashboard').hidden&&$('assignment-ticket').value===ticket;
+  assignmentBusy=true;assignmentControls();
+  try{const d=validateAssignmentReview(await fetchAssignment(ticket),ticket);if(current())displayAssignment(d);}
+  catch{if(current())value('assignment-status','Assignment inspection unavailable or invalid. HOLD.');}
+  finally{if(current()){assignmentBusy=false;assignmentControls();}}
+};
+async function submitAssignment(cancel){
+  assignmentControls();if($(cancel?'assignment-cancel':'assignment-authorize').disabled)return;
+  const d=assignmentReview;
+  const payload=cancel?{ticket_id:d.ticket_id,assignment_id:d.assignment.assignment_id,evidence_reviewed:true}:
+    {ticket_id:d.ticket_id,project_id:d.project_id,baseline_sha:d.baseline_sha,ticket_version:d.ticket_version,
+      epoch:d.epoch,agent_id:$('assignment-agent').value,node_id:$('assignment-node').value,
+      evidence_reviewed:true,no_execution_confirmed:true};
+  if(!confirm(cancel?'Cancel exact assignment '+payload.assignment_id+'? Ordinary claim rules resume; no lease revoked.':
+    'Authorize a five-minute claim by '+payload.agent_id+' on '+payload.node_id+' for '+payload.ticket_id+'? No task is started.'))return;
+  const session=ownerSessionVersion,originalKey=key,revision=++assignmentRevision;
+  const current=()=>key===originalKey&&ownerSessionVersion===session&&assignmentRevision===revision&&!$('dashboard').hidden&&$('assignment-ticket').value===d.ticket_id;
+  assignmentBusy=true;assignmentControls();
+  const request_id='assignment_review_'+crypto.randomUUID().replaceAll('-','');
+  try{
+    const receipt=await request('/v7/owner/command',{method:'POST',redirect:'error',body:JSON.stringify({
+      request_id,command:cancel?'CANCEL_WORKER_ASSIGNMENT':'AUTHORIZE_WORKER_ASSIGNMENT',payload})});
+    if(!current())return;
+    const a=validateAssignmentState(receipt?.state,d.ticket_id);
+    if(receipt?.accepted!==true||receipt.receipt_id!==request_id||a.state!==(cancel?'CANCELLED':'AUTHORIZED')||
+       a.automatic_execution_allowed!==false||a.lease_granted!==false||
+       Object.entries(payload).filter(([k])=>!['evidence_reviewed','no_execution_confirmed'].includes(k)).some(([k,v])=>a[k]!==v))
+      throw Error('ASSIGNMENT_RECEIPT_INVALID');
+    const actual=validateAssignmentReview(await fetchAssignment(d.ticket_id),d.ticket_id);
+    if(!current())return;
+    if(actual.assignment?.assignment_id!==a.assignment_id||actual.assignment.state!==a.state)
+      throw Error('ASSIGNMENT_READBACK_REQUIRED');
+    displayAssignment(actual);
+  }catch{if(current())resetAssignment('Assignment change not verified. Inspect current durable state before another decision. No automatic retry.');}
+  finally{if(current()){assignmentBusy=false;assignmentControls();}}
+}
+$('assignment-authorize').onclick=()=>submitAssignment(false);
+$('assignment-cancel').onclick=()=>submitAssignment(true);
