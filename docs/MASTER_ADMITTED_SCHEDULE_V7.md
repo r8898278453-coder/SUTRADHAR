@@ -31,3 +31,22 @@ Prior exact HEAD 2859809017737d0a873404aeda2984df6ed39868 passed [application CI
 New source CODED / EXACT-HEAD CI PENDING. Registered pure policy/strict Desktop client, actual renderer DOM-model and disposable MySQL route cases cover empty/large backlog, mixed lifecycle/dependency/approval states, whole-node exclusions, repository and wave conflicts, recovery classification, truncation, malformed/stale reports, signed project/epoch/foreign Master fences, and unchanged task/lease/reservation/event evidence. No actual production dispatch, physical multi-PC test, staging deployment or Owner credential used. G0–G7 HOLD.
 
 Remaining: explicit durable Owner-authorized scheduling/assignment protocol, fresh claim-time verification, safe cross-task integration baseline and combined independent QA, recovery during takeover, durable backlog journal, full semantic resolution, provider and hardware measurements, physical acceptance, staging and production signing.
+
+
+## 1 December 2026 — durable Owner-authorized worker assignment
+
+Prior exact HEAD `3c4bb3977d0f56b27b1397f05d61046a7e8a66ec` passed [application CI](https://github.com/r8898278453-coder/SUTRADHAR/actions/runs/46527355420) and [dependency integrity CI](https://github.com/r8898278453-coder/SUTRADHAR/actions/runs/46527355382), including admitted-task scheduling and recovery classification.
+
+| Workstream | Evidence | Status |
+|---|---|---|
+| Exact assignment record, Central five-minute TTL, stale and terminal transition policy | a3646b6 | CODED / CI PENDING |
+| Owner-only durable authorize/cancel/read, fresh targeted scheduling verification, exact signed worker claim and atomic consumption | 84e7fc3, 20c8ed4, 4ba478d | CODED / CI PENDING |
+| Assignment ledger validation, available-task filtering and existing-hold scheduling blocker | a054f96, 3bb0d9a, c942aed | CODED / CI PENDING |
+| Owner dashboard explicit evidence review, exact confirmation, receipt/readback and session/lost-response handling | 4f626f3, be59cb3 | CODED / CI PENDING |
+| Disposable MySQL assignment/claim/cancel/replay, policy, dashboard VM and schedule regression coverage | f91854e, c62daca, 87364fa, a4b59b1, faeacba | CODED / CI PENDING |
+
+The assignment is a ticket-scoped Owner permission to perform one ordinary signed claim; not a lease, exclusive capacity reservation, automatic dispatch or execution permission. An expired/stale AUTHORIZED record blocks ordinary claims until exact Owner cancellation. Consumed grant is terminal and cannot revoke an existing lease. No global assignment-required mode; unassigned ordinary claims remain supported. Targeted fresh verification excludes all declared dependencies (even DONE pending baseline proof), unknown contract declarations, maintenance/leadership/busy PC and ledger conflicts. No automatic retries or reassignment. Capacity reservations, atomic multi-ticket wave assignment and full integration/remote proof remain open. No production assignment, live credential use, provider/QA execution, database migration, new dependency, Git mutation of target projects, staging or signing. G0–G7 HOLD. New CI not verified; regression cases are not completed feature counts, and the 50–100-feature target remains unfulfilled.
+
+Next priorities: combined independent integration QA and integrated baseline proof, encrypted durable backlog, takeover recovery and bounded assignment/claim evidence, full semantic resolution, provider/hardware measurement, staging, signed installer and physical 8–10 PC acceptance.
+
+Operator guide: [Owner-authorized worker assignment](MASTER_OWNER_ASSIGNMENT_V7.md).
