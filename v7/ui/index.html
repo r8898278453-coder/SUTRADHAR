@@ -19,6 +19,18 @@
 <p id="leadership-safety-details">No recovery approval is implied. This displays Central MySQL observations only; it never elects a Master or restarts a PC.</p>
 <small>Distinct enrolled node IDs are not proof of separate physical Windows machines. Verify actual PCs, active work and Git reconciliation independently.</small>
 </section>
+<section class="panel owner" aria-labelledby="assignment-title">
+<div class="panelhead"><h2 id="assignment-title">Worker assignment — explicit Owner authorization</h2><strong>Claim permission only</strong></div>
+<p>Inspect the exact admitted ticket. Copy the worker and PC IDs from a freshly reviewed Master schedule, independently check source, upstream baseline and capacity. Authorization lasts five minutes and is not a lease, dispatch or execution grant. Expired or stale holds require explicit cancellation.</p>
+<div class="formgrid"><div><label for="assignment-ticket">Ticket ID</label><input id="assignment-ticket" maxlength="100" autocomplete="off" spellcheck="false"></div>
+<div><label for="assignment-agent">Reviewed worker agent ID</label><input id="assignment-agent" maxlength="100" autocomplete="off" spellcheck="false"></div>
+<div><label for="assignment-node">Reviewed worker PC node ID</label><input id="assignment-node" maxlength="100" autocomplete="off" spellcheck="false"></div></div>
+<div class="flex"><button id="assignment-load" class="outline" type="button">Inspect current ticket and assignment</button></div>
+<pre id="assignment-status" role="status" aria-live="polite">No assignment observation.</pre>
+<label><input id="assignment-reviewed" type="checkbox" disabled> I independently reviewed the exact ticket, PC, baseline, and candidate or cancellation evidence. No execution is authorized.</label>
+<div class="flex"><button id="assignment-authorize" type="button" disabled>Authorize exact worker claim</button><button id="assignment-cancel" type="button" class="danger" disabled>Cancel current assignment hold</button></div>
+<small>A cancelled hold restores the ordinary signed claim rules; it does not revoke an already consumed lease. A lost response requires readback, never automatic resubmission.</small>
+</section>
 <section class="panel owner" aria-labelledby="worker-expiry-title">
 <div class="panelhead"><h2 id="worker-expiry-title">Expired worker — Owner recovery</h2><strong id="worker-expiry-status" role="status">Not inspected</strong></div>
 <p>Read-only Central MySQL observations. Worker expiry does not prove external Git stopped. Quarantine preserves checkpoints and reservations; it NEVER reassigns work or starts an installer.</p>
