@@ -827,6 +827,27 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
         assert.equal((await upstream('ticket_missing_000')).code,404);
         assert.equal((await upstream(second.ticket_id,'not-owner')).code,401);
         assert.deepEqual(await scheduleBefore(),beforeUpstream);
+        const combined=(body:any,auth=admin)=>post('/v7/owner/combined-qa-review',body,auth);
+        const selected={project_id,ticket_ids:[second.ticket_id,first.ticket_id]};
+        const beforeCombined=await scheduleBefore();
+        const combinedHold=await combined(selected);
+        assert.equal(combinedHold.code,200,JSON.stringify(combinedHold.body));
+        assert.equal(combinedHold.body.state,'HOLD');
+        assert.deepEqual(combinedHold.body.ticket_ids,[first.ticket_id,second.ticket_id]);
+        assert.equal(combinedHold.body.manifest,null);
+        assert.equal(combinedHold.body.manifest_sha256,null);
+        assert.equal(combinedHold.body.combined_qa_verified,false);
+        assert.equal(combinedHold.body.merge_authorized,false);
+        assert.equal(combinedHold.body.automatic_execution_allowed,false);
+        assert.ok(combinedHold.body.items.every((t:any)=>t.blockers.includes('INDIVIDUAL_QA_NOT_COMPLETE')));
+        assert.ok(combinedHold.body.global_blockers.includes('DECLARED_RESOURCE_CONFLICT'));
+        assert.ok(combinedHold.body.items.find((t:any)=>t.ticket_id===second.ticket_id).blockers.includes('UPSTREAM_CONTENT_REVIEW_REQUIRED'));
+        assert.equal((await combined({...selected,ticket_ids:[first.ticket_id,first.ticket_id.toUpperCase()]})).code,400);
+        assert.equal((await combined({...selected,ticket_ids:[first.ticket_id,'ticket_missing_000']})).code,404);
+        assert.equal((await combined({...selected,project_id:project_id.toUpperCase()})).code,404);
+        assert.equal((await combined({...selected,execute:true})).code,400);
+        assert.equal((await combined(selected,'not-owner')).code,401);
+        assert.deepEqual(await scheduleBefore(),beforeCombined);
         const receiptQuery={agent_id:a.agent_id,project_id,request_id:envelope.request_id,
           preview_sha256:reviewed.body.preview_sha256};
         const historical=await a.signed('/v7/tasks/plan-batch/receipt',receiptQuery);
