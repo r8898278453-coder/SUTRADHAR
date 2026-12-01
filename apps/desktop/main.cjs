@@ -52,6 +52,7 @@ const {claimApprovedTask,resumeApprovedTask,recordProviderAttempt,previewMasterB
 const {readBulkManifest,reviewBulkManifest,selectBulkDraft}=require('./master-bulk-desktop.cjs');
 const {inspectProjectCapacity,buildWorkerMatchingReview}=require('./master-capacity.cjs');
 const {inspectAdmittedSchedule}=require('./master-admitted-schedule.cjs');
+const {readCombinedGrantReview,checkCombinedGrant}=require('./combined-qa-grant-check.cjs');
 const {inspectMasterRemoteBaseline}=require('./master-remote-baseline.cjs');
 const {progressWorkerTask}=require('./worker-progress.cjs');
 const {submitWorkerCandidate}=require('./worker-submit.cjs');
@@ -609,6 +610,29 @@ app.whenReady().then(()=>{
       if(expectedDigest!==null&&(typeof expectedDigest!=='string'||expectedDigest.length!==64||!/^[a-f0-9]{64}$/.test(expectedDigest)))
         throw Error('MASTER_DRAFT_REVISION_INVALID');
       return masterDraftStore(origin,agentId).save(draft,expectedDigest);
+    }finally{workerClaimBusy=false;}
+  });
+  ipcMain.handle('sutradhar:checkCombinedGrant',async(event,agentId)=>{
+    verifySender(event);
+    const origin=approvedWorkerOperator(agentId,'combined_qa_grant_check');
+    workerClaimBusy=true;
+    try{
+      const nodeId=vault.read()?.node_id;
+      const guard=()=>{
+        verifySender(event);
+        if(approvedWorkerOperator(agentId,'combined_qa_grant_check',true)!==origin||
+           vault.read()?.node_id!==nodeId||masterJournal().pending())
+          throw Error('COMBINED_QA_GRANT_LOCAL_FENCED');
+      };
+      guard();
+      const selected=await dialog.showOpenDialog(setupWindow,{
+        title:'Choose the Owner combined QA grant-review JSON (inspection only)',
+        properties:['openFile'],filters:[{name:'Combined QA grant review',extensions:['json']}]
+      });
+      if(selected.canceled||selected.filePaths.length!==1)return {canceled:true};
+      guard();
+      const grant=readCombinedGrantReview(selected.filePaths[0],{agentId,nodeId});
+      return await checkCombinedGrant({origin,agentId,nodeId,grant,signer,guard});
     }finally{workerClaimBusy=false;}
   });
   ipcMain.handle('sutradhar:inspectAdmittedSchedule',async(event,agentId,projectId)=>{
