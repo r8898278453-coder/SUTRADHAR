@@ -150,6 +150,7 @@
 <button id="workerSubmit" class="secondary" type="button" disabled>Submit committed candidate for review</button>
 <button id="workerExport" class="secondary" type="button" disabled>Export exact candidate bundle for QA PC (offline)</button>
 <button id="workerQAInspect" class="secondary" type="button" disabled>On QA PC: inspect copied bundle (NO TEST)</button>
+<button id="workerCombinedGrantCheck" class="secondary" type="button" disabled>Check Owner combined QA grant (NO TEST)</button>
 <button id="workerQARun" class="secondary" type="button" disabled>On QA PC: run pinned offline Docker pytest (Owner gated)</button>
 <button id="workerQARecover" class="secondary" type="button" disabled>On QA PC: review FROZEN failover candidate with one Docker run</button>
 <button id="workerQAAttest" class="secondary" type="button" disabled>On QA PC: sign local test evidence for Owner (NO QA APPROVAL)</button>
@@ -157,6 +158,8 @@
 <button id="workerQAReceipt" class="secondary" type="button" disabled>On QA PC: request QA receipt ONLY after Owner approval</button>
 <button id="workerGitPublish" class="secondary" type="button" disabled>On QA PC: create exact remote Git branch ONCE (Owner gated, NO MERGE)</button>
 </div>
+<pre id="workerCombinedGrantStatus" role="status" aria-live="polite">No combined QA grant observation.</pre>
+<p class="hint">Combined QA grant check: choose the intended QA agent and the exact Owner grant-review JSON. This checks Central state only, not local archive bytes. It does not reserve a start or execute tests.</p>
 <p class="hint">Offline handoff: Developer first submits an exact committed candidate to Central, then exports a .bundle and .bundle.json. The independent QA PC copies BOTH files, chooses an already-trusted local Git checkout at the approved baseline, and uses a different authorized QA agent to inspect. This checks exact Central SHA/tree, isolated Git object ancestry, file scope and bundle digest without checking out or running untrusted code. It is INSPECTION ONLY: QA execution and approval are still separate.</p>
 <p class="hint">Git publication is disabled by default and requires a specially Owner-configured signed build and preconfigured Git Credential Manager. Real branch creation is one-shot; only the exact approved candidate can be pushed to a new ai/* branch, never main. An uncertain result requires Owner recovery, not retry.</p>
 <p class="hint">If the Master changed after a developer submitted a candidate, Central may mark it RECONCILIATION_REQUIRED. Use the explicit FROZEN QA button only if the original offline bundle was already securely transferred. The QA PC must independently verify that exact bundle, run one pinned offline Docker test, sign and upload the exact report for separate Owner review. A signed QA receipt is BLOCKED until the Owner separately restores the original candidate. No new developer lease or Git publication is authorized.</p>
