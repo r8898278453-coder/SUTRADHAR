@@ -949,11 +949,59 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
       baseline_sha:'a'.repeat(40),branch_name:'ai/ticket_drain_inflight',
       title:'Graceful maintenance worker',description:'Verify existing lease can finish',
       risk:'LOW',write_scopes:['src/drain-worker.ts'],
-      acceptance_criteria:['Submitted checkpoint before maintenance finalization']});
+      acceptance_criteria:['Submitted checkpoint before maintenance finalization'],contract_keys:[]});
     assert.equal(dTicket.code,200,JSON.stringify(dTicket.body));
-    const dLease=await d.signed('/v7/tasks/claim',{
-      request_id:'drain_initial_claim_'+(++count),agent_id:d.agent_id,
-      expected_master_epoch:Number(status.epoch),ticket_id:'ticket_drain_inflight'});
+    // Actual durable assignment and claim consumption. No extra production
+    // work: reuse the existing disposable graceful-drain fixture ticket.
+    assert.equal((await d.heartbeat(Number(status.epoch))).code,200);
+    const assignmentPayload={ticket_id:'ticket_drain_inflight',project_id:'project_integration',baseline_sha:'a'.repeat(40),
+      ticket_version:1,epoch:Number(status.epoch),agent_id:d.agent_id,node_id:d.node_id,evidence_reviewed:true,no_execution_confirmed:true};
+    const authorize=(payload:any,request_id='assignment_'+(++count))=>post('/v7/owner/command',
+      {request_id,command:'AUTHORIZE_WORKER_ASSIGNMENT',payload},admin);
+    const cancelAssignment=(assignment_id:string)=>post('/v7/owner/command',{request_id:'assignment_cancel_'+(++count),
+      command:'CANCEL_WORKER_ASSIGNMENT',payload:{ticket_id:assignmentPayload.ticket_id,assignment_id,evidence_reviewed:true}},admin);
+    const assignmentStatus=async()=>{
+      const result=await fetch(base+'/v7/owner/assignment/'+assignmentPayload.ticket_id,{headers:{authorization:'Bearer '+admin}});
+      assert.equal(result.status,200);return await result.json() as any;
+    };
+    assert.equal((await assignmentStatus()).assignment,null);
+    assert.equal((await authorize({...assignmentPayload,no_execution_confirmed:false})).code,400);
+    assert.equal((await authorize({...assignmentPayload,ticket_version:2})).code,409);
+    assert.equal((await authorize({...assignmentPayload,baseline_sha:'f'.repeat(40)})).code,409);
+    assert.equal((await authorize({...assignmentPayload,node_id:b.node_id})).code,409);
+    const grantRequest='assignment_fixture_'+(++count);
+    const grant=await authorize(assignmentPayload,grantRequest);
+    assert.equal(grant.code,200,JSON.stringify(grant.body));
+    assert.equal(grant.body.state.state,'AUTHORIZED');assert.equal(grant.body.state.lease_granted,false);
+    assert.deepEqual((await authorize(assignmentPayload,grantRequest)).body,grant.body);
+    assert.equal((await authorize(assignmentPayload)).code,409);
+    assert.equal((await assignmentStatus()).assignment.assignment_id,grant.body.state.assignment_id);
+    const heldReport=await a.signed('/v7/tasks/plan-batch/schedule',{agent_id:a.agent_id,project_id:assignmentPayload.project_id,expected_master_epoch:assignmentPayload.epoch});
+    assert.equal(heldReport.code,200,JSON.stringify(heldReport.body));
+    assert.ok(heldReport.body.items.find((t:any)=>t.ticket_id===assignmentPayload.ticket_id).blockers.includes('OWNER_ASSIGNMENT_HELD'));
+    const wrongWorker=await b.signed('/v7/tasks/claim',{request_id:'assignment_wrong_worker_'+(++count),agent_id:b.agent_id,
+      ticket_id:assignmentPayload.ticket_id,expected_master_epoch:assignmentPayload.epoch,expected_version:1});
+    assert.equal(wrongWorker.code,409,JSON.stringify(wrongWorker.body));assert.equal(wrongWorker.body.error_code,'ASSIGNMENT_BOUND_TO_OTHER_WORKER');
+    const versionless=await d.signed('/v7/tasks/claim',{request_id:'assignment_no_version_'+(++count),agent_id:d.agent_id,
+      ticket_id:assignmentPayload.ticket_id,expected_master_epoch:assignmentPayload.epoch});
+    assert.equal(versionless.code,409,JSON.stringify(versionless.body));assert.equal(versionless.body.error_code,'ASSIGNMENT_EXACT_VERSION_REQUIRED');
+    const bAvailable=await b.signed('/v7/tasks/available',undefined,'GET');
+    assert.equal(bAvailable.code,200);assert.ok(!bAvailable.body.some((t:any)=>t.ticket_id===assignmentPayload.ticket_id));
+    assert.equal((await cancelAssignment('assignment_'+'f'.repeat(32))).code,409);
+    const cancelledAssignment=await cancelAssignment(grant.body.state.assignment_id);
+    assert.equal(cancelledAssignment.code,200,JSON.stringify(cancelledAssignment.body));
+    assert.equal((await assignmentStatus()).assignment.state,'CANCELLED');
+    const nextGrant=await authorize(assignmentPayload);
+    assert.equal(nextGrant.code,200,JSON.stringify(nextGrant.body));
+    assert.notEqual(nextGrant.body.state.assignment_id,grant.body.state.assignment_id);
+    const dLeaseBody={request_id:'drain_initial_claim_'+(++count),agent_id:d.agent_id,
+      expected_master_epoch:Number(status.epoch),ticket_id:'ticket_drain_inflight',expected_version:1};
+    const dLease=await d.signed('/v7/tasks/claim',dLeaseBody);
+    assert.equal(dLease.code,200,JSON.stringify(dLease.body));
+    assert.equal((await assignmentStatus()).assignment.state,'CONSUMED');
+    assert.deepEqual((await d.signed('/v7/tasks/claim',dLeaseBody)).body,dLease.body);
+    assert.equal((await cancelAssignment(nextGrant.body.state.assignment_id)).code,409);
+
     assert.equal(dLease.code,200,JSON.stringify(dLease.body));
     const activeDrain=await owner('START_PC_DRAIN',{plan_id:activePlanId});
     assert.equal(activeDrain.state.state,'DRAINING');
