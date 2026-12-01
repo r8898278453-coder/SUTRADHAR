@@ -1,17 +1,10 @@
 name: Desktop dependency repair evidence
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/desktop-lock-repair-evidence.yml'
-      - 'apps/desktop/package-lock.json'
-      - 'apps/desktop/package.json'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   propose:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
