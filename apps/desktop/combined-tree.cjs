@@ -7,6 +7,7 @@ const {readBundleBytes}=require('./qa-handoff.cjs');
 const {readEvidenceBytes}=require('./local-evidence-file.cjs');
 const {decodePlanningJson}=require('./planning-json.cjs');
 const {safeScopedPath}=require('./worker-scoped-path.cjs');
+const {buildCombinedArchive,allowedPath}=require('./combined-tree-archive.cjs');
 const sha=x=>typeof x==='string'&&x.length===40&&/^[a-f0-9]{40}$/.test(x);
 const hash=x=>typeof x==='string'&&x.length===64&&/^[a-f0-9]{64}$/.test(x);
 const id=x=>typeof x==='string'&&x.length>=3&&x.length<=100&&/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(x)&&!/[\r\n]/.test(x);
@@ -110,7 +111,7 @@ function gitContext(temp){
     const p=spawnSync('git',['-c','core.hooksPath='+hooks,'-c','core.fsmonitor=false',
       '-c','protocol.allow=never','-c','protocol.file.allow=never','-c','core.autocrlf=false',
       '-c','gc.auto=0','-c','maintenance.auto=false','-C',dir,...args],
-      {input,encoding:null,timeout:Math.min(30000,left),maxBuffer:4*1024*1024,windowsHide:true,env});
+      {input,encoding:null,timeout:Math.min(30000,left),maxBuffer:args.length===2&&args[0]==='cat-file'&&args[1]==='--batch'?25*1024*1024:4*1024*1024,windowsHide:true,env});
     if(p.error||p.status!==0||!Buffer.isBuffer(p.stdout))fail('COMBINED_TREE_GIT_REFUSED');
     return p.stdout;
   };
@@ -184,8 +185,34 @@ function delta(base,other,scopes,touched){
   if(!changed.size||changed.size>MAX_CHANGES)fail('COMBINED_TREE_CHANGE_LIMIT');
   return changed;
 }
-function constructCombinedTree({report,expectedDigest,baselineBundle,candidateBundles}){
+function archiveDestination(file){
+  if(typeof file!=='string'||!path.isAbsolute(file)||!file.endsWith('.tar'))fail('COMBINED_TREE_ARCHIVE_OUTPUT_INVALID');
+  const parent=path.dirname(file),st=fs.lstatSync(parent);
+  if(!st.isDirectory()||st.isSymbolicLink())fail('COMBINED_TREE_ARCHIVE_OUTPUT_INVALID');
+  const canonical=fs.realpathSync.native(parent),dest=path.join(canonical,path.basename(file));
+  try{fs.lstatSync(dest);fail('COMBINED_TREE_ARCHIVE_OUTPUT_EXISTS');}
+  catch(e){if(e?.code!=='ENOENT')throw e;}
+  return {parent:canonical,dest,dev:st.dev,ino:st.ino};
+}
+function saveArchive(dest,bytes){
+  const same=()=>{
+    const st=fs.lstatSync(dest.parent);
+    return st.isDirectory()&&!st.isSymbolicLink()&&st.dev===dest.dev&&st.ino===dest.ino;
+  };
+  if(!same())fail('COMBINED_TREE_ARCHIVE_OUTPUT_CHANGED');
+  const temp=fs.mkdtempSync(path.join(dest.parent,'.combined-archive-')),stage=path.join(temp,'archive');
+  try{
+    const fd=fs.openSync(stage,'wx',0o600);
+    try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    if(!same())fail('COMBINED_TREE_ARCHIVE_OUTPUT_CHANGED');
+    // Hard-link publication is exclusive: no overwrite and no partially
+    // written final archive. Filesystems without hard links fail closed.
+    try{fs.linkSync(stage,dest.dest);}catch{fail('COMBINED_TREE_ARCHIVE_OUTPUT_REFUSED');}
+  }finally{fs.rmSync(temp,{recursive:true,force:true});}
+}
+function constructCombinedTree({report,expectedDigest,baselineBundle,candidateBundles,archivePath=null}){
   const m=validatePreparation(report,expectedDigest);
+  const dest=archivePath===null?null:archiveDestination(archivePath);
   if(typeof baselineBundle!=='string'||!path.isAbsolute(baselineBundle)||!baselineBundle.endsWith('.bundle')||
      !Array.isArray(candidateBundles)||candidateBundles.length!==m.candidates.length||
      !unique([baselineBundle,...candidateBundles].map(x=>String(x).toLowerCase())))fail('COMBINED_TREE_INPUT_PATH_INVALID');
@@ -247,15 +274,24 @@ function constructCombinedTree({report,expectedDigest,baselineBundle,candidateBu
     }
     for(const e of actual.values())sum+=sizeBySha.get(e.sha);
     if(sum>MAX_BLOB)fail('COMBINED_TREE_UNCOMPRESSED_LIMIT');
+    let archive=null;
+    if(dest){
+      if([...actual.keys()].some(p=>!allowedPath(p)))fail('COMBINED_TREE_ARCHIVE_UNSAFE_PATH');
+      archive=buildCombinedArchive(actual,git(['cat-file','--batch'],Buffer.from(blobs.join('\n')+'\n')),sizeBySha);
+    }
     const proof={schema:'SUTRADHAR_LOCAL_COMBINED_TREE_V1',project_id:m.project_id,epoch:m.epoch,
       manifest_sha256:expectedDigest,baseline_sha:m.baseline_sha,baseline_tree_sha:baseTree,
       baseline_bundle_sha256:digest(baseBytes),combined_tree_sha:tree,
       candidates:items,changed_path_count:changed.size,tree_entry_count:actual.size,uncompressed_blob_bytes:sum,
+      archive_sha256:archive?digest(archive):null,archive_size_bytes:archive?archive.length:null,
+      archive_format:archive?'USTAR_RAW_GIT_BLOBS_V1':null,
       excluded_combined_qa_node_ids:m.excluded_combined_qa_node_ids,
       local_tree_union_verified:true,central_manifest_freshness_verified:false,baseline_remote_verified:false,
       combined_qa_verified:false,semantic_independence_verified:false,execution_authorized:false,
       merge_authorized:false,git_published:false,read_only_source:true};
-    return {...proof,proof_sha256:digest(JSON.stringify(proof))};
+    const output={...proof,proof_sha256:digest(JSON.stringify(proof))};
+    if(dest)saveArchive(dest,archive);
+    return output;
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
 }
 module.exports={validatePreparation,constructCombinedTree,readJson};
