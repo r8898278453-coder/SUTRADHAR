@@ -43,10 +43,10 @@ function validatePreparation(report,expectedDigest){
        typeof c.branch_name!=='string'||!/^ai\/[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(c.branch_name)||
        c.branch_name.includes('..')||c.branch_name.endsWith('.')||c.branch_name.endsWith('.lock')||
        !id(c.developer_agent_id)||!id(c.developer_node_id)||!hash(c.scope_sha256)||!hash(c.contract_sha256)||
-       !Array.isArray(c.blockers)||c.blockers.length||!exact(q,'receipt_id|qa_agent_id|qa_node_id|evidence_sha256|review_proposal_id')||
+       !Array.isArray(c.blockers)||c.blockers.length||!exact(q,'receipt_id|qa_agent_id|qa_node_id|evidence_sha256|review_proposal_id|bundle_sha256|archive_sha256|image_sha256')||
        typeof q.receipt_id!=='string'||! /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(q.receipt_id)||
        !id(q.qa_agent_id)||!id(q.qa_node_id)||q.qa_agent_id.toLowerCase()===c.developer_agent_id.toLowerCase()||
-       q.qa_node_id.toLowerCase()===c.developer_node_id.toLowerCase()||!hash(q.evidence_sha256)||
+       q.qa_node_id.toLowerCase()===c.developer_node_id.toLowerCase()||!hash(q.evidence_sha256)||!hash(q.bundle_sha256)||!hash(q.archive_sha256)||!hash(q.image_sha256)||
        typeof q.review_proposal_id!=='string'||!/^qaev_[a-f0-9]{64}$/.test(q.review_proposal_id))
       fail('COMBINED_TREE_CANDIDATE_INVALID');
   }
@@ -71,7 +71,7 @@ function readCandidateSidecar(file,m){
      s.repository!==m.repository||s.branch_name!==c.branch_name||s.baseline_sha!==m.baseline_sha||
      s.candidate_head_sha!==c.candidate_head_sha||s.candidate_tree_sha!==c.candidate_tree_sha||
      s.worker_agent_id!==c.developer_agent_id||s.qa_approved!==false||s.git_published!==false||
-     !pos(s.bundle_size_bytes)||s.bundle_size_bytes>32*1024*1024||!hash(s.bundle_sha256)||
+     !pos(s.bundle_size_bytes)||s.bundle_size_bytes>32*1024*1024||!hash(s.bundle_sha256)||s.bundle_sha256!==c.individual_qa.bundle_sha256||
      !Array.isArray(s.write_scopes)||!s.write_scopes.length||s.write_scopes.length>30||
      !s.write_scopes.every(safeScopedPath)||s.write_scopes.some((p,i)=>s.write_scopes.some((q,j)=>j>i&&overlap(p,q)))||
      digest(JSON.stringify([...s.write_scopes].sort()))!==c.scope_sha256)fail('COMBINED_TREE_SIDECAR_MISMATCH');
