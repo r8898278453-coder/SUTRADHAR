@@ -438,15 +438,25 @@ async function inspectBatchRecovery(c:PoolConnection,k:BatchRecoveryKey,order:st
 }
 // The existing append-only ledger holds the latest exact state. A stale
 // AUTHORIZED record is a deny marker, never implicit permission to fall back.
-async function latestAssignment(c:PoolConnection,ticketId:string):Promise<AssignmentRecord|null>{
-  const row=await one(c,'SELECT resource_id,actor,payload_json FROM v7_events WHERE event_type="OWNER_WORKER_ASSIGNMENT_STATE" AND resource_id=? ORDER BY event_id DESC LIMIT 1',[ticketId]);
-  if(!row)return null;
+async function assignmentRecords(c:PoolConnection,ids:string[]):Promise<Map<string,AssignmentRecord>>{
+  if(ids.length>100)return fault('ASSIGNMENT_OBSERVATION_INCOMPLETE',423);
+  const out=new Map<string,AssignmentRecord>();
+  if(!ids.length)return out;
+  const records=await rows(c,'SELECT e.resource_id,e.actor,e.payload_json,e.epoch FROM v7_events e JOIN '+
+    '(SELECT resource_id,MAX(event_id) latest FROM v7_events WHERE event_type="OWNER_WORKER_ASSIGNMENT_STATE" AND resource_id IN ('+
+    ids.map(()=>'?').join(',')+') GROUP BY resource_id) x ON e.event_id=x.latest ORDER BY e.resource_id LIMIT 101',ids);
   try{
-    const record=validateAssignmentRecord(typeof row.payload_json==='string'?JSON.parse(row.payload_json):row.payload_json);
-    if(row.resource_id!==ticketId||record.ticket_id!==ticketId||
-       row.actor!==(record.state==='CONSUMED'?record.agent_id:'owner:web'))throw Error('identity');
-    return record;
+    for(const row of records){
+      const record=validateAssignmentRecord(typeof row.payload_json==='string'?JSON.parse(row.payload_json):row.payload_json);
+      if(!ids.includes(row.resource_id)||out.has(row.resource_id)||record.ticket_id!==row.resource_id||
+         Number(row.epoch)!==record.epoch||row.actor!==(record.state==='CONSUMED'?record.agent_id:'owner:web'))throw Error('identity');
+      out.set(row.resource_id,record);
+    }
+    return out;
   }catch{return fault('ASSIGNMENT_LEDGER_INVALID',423);}
+}
+async function latestAssignment(c:PoolConnection,ticketId:string):Promise<AssignmentRecord|null>{
+  return (await assignmentRecords(c,[ticketId])).get(ticketId)??null;
 }
 async function requireAssignmentCandidate(c:PoolConnection,ld:any,record:AssignmentRecord){
   if(ld.paused||ld.phase!=='READY'||Number(ld.epoch)!==record.epoch||
@@ -1590,7 +1600,7 @@ app.get('/v7/cluster/state',jsonRoute(async req=>{
 app.get('/v7/tasks/available',jsonRoute(async req=>{
   const node=await nodeAuth(req),agentId=requireId(req.header('x-sutradhar-agent'));
   return transaction(async c=>{
-    await leader(c); // Serialize availability check with Owner fence.
+    const ld=await leader(c); // Serialize availability check with Owner fence.
     await signedAgent(c,node.node_id,agentId);
     await requireNoNodeDrain(c,node.node_id);
     const allowed=await rows(c,
@@ -1602,7 +1612,13 @@ app.get('/v7/tasks/available',jsonRoute(async req=>{
       'ON dep.ticket_id=d.dependency_id WHERE d.ticket_id=t.ticket_id '+
       'AND (dep.ticket_id IS NULL OR dep.status!="DONE")) '+
       'ORDER BY t.updated_at,t.ticket_id LIMIT 50',[agentId]);
-    return allowed;
+    const grants=await assignmentRecords(c,allowed.map(t=>t.ticket_id));
+    const now=await dbNow(c);
+    return allowed.filter(t=>{
+      const a=grants.get(t.ticket_id);
+      return !a||a.state!=='AUTHORIZED'||(a.agent_id===agentId&&a.node_id===node.node_id&&a.project_id===t.project_id&&
+        a.epoch===Number(ld.epoch)&&a.ticket_version===Number(t.version)&&now>=a.issued_at_ms&&now<a.expires_at_ms);
+    });
   });
 }));
 // Immutable plan declaration lives in the existing durable TASK_PLANNED
@@ -2005,10 +2021,12 @@ async function admittedScheduleSnapshot(c:PoolConnection,projectId:string,ld:any
     }catch{return fault('SCHEDULE_PROVIDER_LEDGER_INVALID',423);}
     const observed_at_ms=await dbNow(c);
     if(target&&(tasks.length>100||capacity.truncated||reserved.length>3000||busyNodes.length>100))return fault('ASSIGNMENT_OBSERVATION_INCOMPLETE',423);
+    const assignments=target?new Map<string,AssignmentRecord>():await assignmentRecords(c,ids);
     const selectedTasks=target?tasks.filter(t=>t.ticket_id===target.ticketId):tasks;
     const selectedCapacity=target?{...capacity,workers:capacity.workers.filter(w=>w.agent_id===target.agentId)}:capacity;
     let schedule:ReturnType<typeof buildAdmittedSchedule>;
-    try{schedule=buildAdmittedSchedule({projectId,rows:selectedTasks.map(t=>({...t,open_provider_attempt:open.get(t.ticket_id)??false})),
+    try{schedule=buildAdmittedSchedule({projectId,rows:selectedTasks.map(t=>({...t,open_provider_attempt:open.get(t.ticket_id)??false,
+      assignment_held:assignments.get(t.ticket_id)?.state==='AUTHORIZED'})),
       reservations:reserved,declarations,capacity:selectedCapacity,leadershipNodes:leaders.map(a=>a.node_id),
       busyNodes:busyNodes.slice(0,100).map(a=>a.node_id),nodeEvidenceTruncated:busyNodes.length>100});}
     catch{return fault('SCHEDULE_LEDGER_INVALID',423);}
