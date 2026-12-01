@@ -32,6 +32,7 @@ import {declaredProviderMappings,providerRegistrySnapshot,verifyProviderRegistry
 import {verifyRecoverySnapshot} from './recovery_validation.ts';
 import {assessProjectCapacity} from './worker_capacity.ts';
 import {buildAdmittedSchedule} from './admitted_schedule.ts';
+import {authorizeAssignment,validateAssignmentRecord,assignmentClaimBlocker,transitionAssignment,type AssignmentRecord} from './worker_assignment.ts';
 
 const app=express();
 const MAX_BODY='128kb';
@@ -434,6 +435,34 @@ async function inspectBatchRecovery(c:PoolConnection,k:BatchRecoveryKey,order:st
   return {...k,plan_order:order,state:existing.length?'HOLD_TICKET_CONFLICT':'NO_RECEIPT',
     read_only:true,owner_cancellation_eligible:existing.length===0,
     automatic_execution_allowed:false};
+}
+// The existing append-only ledger holds the latest exact state. A stale
+// AUTHORIZED record is a deny marker, never implicit permission to fall back.
+async function latestAssignment(c:PoolConnection,ticketId:string):Promise<AssignmentRecord|null>{
+  const row=await one(c,'SELECT resource_id,actor,payload_json FROM v7_events WHERE event_type="OWNER_WORKER_ASSIGNMENT_STATE" AND resource_id=? ORDER BY event_id DESC LIMIT 1',[ticketId]);
+  if(!row)return null;
+  try{
+    const record=validateAssignmentRecord(typeof row.payload_json==='string'?JSON.parse(row.payload_json):row.payload_json);
+    if(row.resource_id!==ticketId||record.ticket_id!==ticketId||
+       row.actor!==(record.state==='CONSUMED'?record.agent_id:'owner:web'))throw Error('identity');
+    return record;
+  }catch{return fault('ASSIGNMENT_LEDGER_INVALID',423);}
+}
+async function requireAssignmentCandidate(c:PoolConnection,ld:any,record:AssignmentRecord){
+  if(ld.paused||ld.phase!=='READY'||Number(ld.epoch)!==record.epoch||
+     !await approvedMasterLease(c,ld))return fault('ASSIGNMENT_MASTER_NOT_READY',423);
+  const master=await one(c,'SELECT node_id FROM v7_agents WHERE agent_id=?',[ld.master_agent_id]);
+  if(!master)return fault('ASSIGNMENT_MASTER_NOT_READY',423);
+  await readyMaster(c,master.node_id,ld.master_agent_id,record.epoch);
+  const {schedule}=await admittedScheduleSnapshot(c,record.project_id,ld,{ticketId:record.ticket_id,agentId:record.agent_id});
+  const item=schedule.items.find(t=>t.ticket_id===record.ticket_id);
+  if(!item||item.version!==record.ticket_version||item.candidate_for_manual_review?.agent_id!==record.agent_id||
+     item.candidate_for_manual_review?.node_id!==record.node_id||schedule.truncated)
+    return fault('ASSIGNMENT_CANDIDATE_NO_LONGER_ELIGIBLE',409);
+  await readyMaster(c,master.node_id,ld.master_agent_id,record.epoch);
+}
+async function writeAssignment(c:PoolConnection,record:AssignmentRecord,actor:string){
+  await event(c,'OWNER_WORKER_ASSIGNMENT_STATE',actor,record.epoch,record.ticket_id,record);
 }
 async function ownerCommand(c:PoolConnection,actor:string,body:any,onFresh?:()=>void){
   const command=requireStr(body.command,40);
@@ -840,6 +869,40 @@ async function ownerCommand(c:PoolConnection,actor:string,body:any,onFresh?:()=>
       await event(c,'PROVIDER_ATTEMPT_STATE',actor,Number(ld.epoch),ticketId,closed);
       result={ticket_id:ticketId,attempt_id:attemptId,state:'CLOSED',
         owner_review_recorded:true,automatic_execution_allowed:false,automatic_reassignment_allowed:false};
+    }else if(command==='AUTHORIZE_WORKER_ASSIGNMENT'){
+      if(actor!=='owner:web')fault('ASSIGNMENT_WEB_OWNER_REQUIRED',403);
+      if(!payload||Array.isArray(payload)||Object.keys(payload).sort().join('|')!==
+         'agent_id|baseline_sha|epoch|evidence_reviewed|node_id|no_execution_confirmed|project_id|ticket_id|ticket_version'||
+         payload.evidence_reviewed!==true||payload.no_execution_confirmed!==true||
+         !Number.isSafeInteger(payload.epoch)||payload.epoch<1||
+         !Number.isSafeInteger(payload.ticket_version)||payload.ticket_version<1)
+        return fault('ASSIGNMENT_INPUT_INVALID',400);
+      const ticketId=requireId(payload.ticket_id),projectId=requireId(payload.project_id),
+        workerId=requireId(payload.agent_id),nodeId=requireId(payload.node_id),baseline=requireSha(payload.baseline_sha);
+      const t=await one(c,'SELECT ticket_id,project_id,baseline_sha,version,status FROM v7_tickets WHERE ticket_id=? FOR UPDATE',[ticketId]);
+      if(!t||t.ticket_id!==ticketId||t.project_id!==projectId||t.baseline_sha!==baseline||
+         Number(t.version)!==payload.ticket_version||t.status!=='READY')
+        return fault('ASSIGNMENT_TICKET_CHANGED',409);
+      const prior=await latestAssignment(c,ticketId);
+      if(prior?.state==='AUTHORIZED')return fault('ASSIGNMENT_EXISTING_OWNER_REVIEW_REQUIRED',409);
+      const record=authorizeAssignment({assignment_id:'assignment_'+crypto.randomUUID().replace(/-/g,''),ticket_id:ticketId,
+        project_id:projectId,agent_id:workerId,node_id:nodeId,epoch:payload.epoch,ticket_version:payload.ticket_version,
+        baseline_sha:baseline},await dbNow(c));
+      await requireAssignmentCandidate(c,ld,record);
+      if(await dbNow(c)>=record.expires_at_ms)return fault('ASSIGNMENT_OBSERVATION_EXPIRED',409);
+      await writeAssignment(c,record,actor);
+      result={...record,automatic_execution_allowed:false,lease_granted:false};
+    }else if(command==='CANCEL_WORKER_ASSIGNMENT'){
+      if(actor!=='owner:web')fault('ASSIGNMENT_WEB_OWNER_REQUIRED',403);
+      if(!payload||Array.isArray(payload)||Object.keys(payload).sort().join('|')!=='assignment_id|evidence_reviewed|ticket_id'||
+         payload.evidence_reviewed!==true)return fault('ASSIGNMENT_INPUT_INVALID',400);
+      const ticketId=requireId(payload.ticket_id),assignmentId=requireId(payload.assignment_id);
+      const prior=await latestAssignment(c,ticketId);
+      if(!prior||prior.state!=='AUTHORIZED'||prior.assignment_id!==assignmentId)
+        return fault('ASSIGNMENT_NOT_CANCELLABLE',409);
+      const cancelled=transitionAssignment(prior,assignmentId,'CANCELLED');
+      await writeAssignment(c,cancelled,actor);
+      result={...cancelled,automatic_execution_allowed:false,lease_granted:false};
     }else if(command==='RECONCILE_TICKET'){
       const id=requireId(payload.ticket_id),reason=requireStr(payload.reason,500);
       const t=await one(c,'SELECT * FROM v7_tickets WHERE ticket_id=? FOR UPDATE',[id]);
@@ -954,6 +1017,21 @@ app.post('/v7/nodes/enroll',jsonRoute(async req=>{
       [node_id,public_key_pem,display_name,typeof general_location==='string'?general_location.slice(0,150):null]);
     await event(c,'NODE_ENROLL_REQUEST','enrollment',0,node_id);
     return {accepted:true,node_id,state:'PENDING',owner_approval_required:true};
+  });
+}));
+app.get('/v7/owner/assignment/:ticketId',jsonRoute(async req=>{
+  admin(req);const ticketId=requireId(req.params.ticketId);
+  return transaction(async c=>{
+    const ld=await leader(c);
+    const t=await one(c,'SELECT ticket_id,project_id,baseline_sha,version,status FROM v7_tickets WHERE ticket_id=?',[ticketId]);
+    if(!t||t.ticket_id!==ticketId)return fault('TASK_NOT_FOUND',404);
+    const assignment=await latestAssignment(c,ticketId);
+    const now=await dbNow(c);
+    return {schema:'SUTRADHAR_OWNER_ASSIGNMENT_REVIEW_V1',ticket_id:ticketId,project_id:t.project_id,
+      baseline_sha:t.baseline_sha,ticket_version:Number(t.version),ticket_status:t.status,epoch:Number(ld.epoch),
+      assignment,expired:assignment?.state==='AUTHORIZED'&&now>=assignment.expires_at_ms,
+      stale:assignment?.state==='AUTHORIZED'&&(assignment.epoch!==Number(ld.epoch)||assignment.ticket_version!==Number(t.version)||assignment.baseline_sha!==t.baseline_sha),
+      read_only:true,automatic_execution_allowed:false,lease_granted:false};
   });
 }));
 app.get('/v7/owner/provider-attempt/:ticketId',jsonRoute(async req=>{
@@ -1887,15 +1965,7 @@ app.post('/v7/tasks/plan-batch/capacity',jsonRoute(async req=>{
 }));
 // Snapshot of admitted work, not a new dispatch/lease authority.
 // Collect one bounded observation under the existing leader lock.
-app.post('/v7/tasks/plan-batch/schedule',jsonRoute(async req=>{
-  const node=await nodeAuth(req),d=req.body;
-  if(!d||typeof d!=='object'||Array.isArray(d)||
-     Object.keys(d).sort().join('|')!=='agent_id|expected_master_epoch|project_id'||
-     !Number.isSafeInteger(d.expected_master_epoch)||d.expected_master_epoch<1)
-    return fault('SCHEDULE_INPUT_INVALID',400);
-  const agentId=requireId(d.agent_id),projectId=requireId(d.project_id);
-  return transaction(async c=>{
-    const ld=await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
+async function admittedScheduleSnapshot(c:PoolConnection,projectId:string,ld:any,target?:{ticketId:string;agentId:string}){
     const project=await one(c,'SELECT project_id,repository FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[projectId]);
     if(!project||project.project_id!==projectId)return fault('PROJECT_NOT_FOUND',404);
     const capacity=await projectCapacity(c,projectId,ld);
@@ -1934,11 +2004,26 @@ app.post('/v7/tasks/plan-batch/schedule',jsonRoute(async req=>{
       }
     }catch{return fault('SCHEDULE_PROVIDER_LEDGER_INVALID',423);}
     const observed_at_ms=await dbNow(c);
+    if(target&&(tasks.length>100||capacity.truncated||reserved.length>3000||busyNodes.length>100))return fault('ASSIGNMENT_OBSERVATION_INCOMPLETE',423);
+    const selectedTasks=target?tasks.filter(t=>t.ticket_id===target.ticketId):tasks;
+    const selectedCapacity=target?{...capacity,workers:capacity.workers.filter(w=>w.agent_id===target.agentId)}:capacity;
     let schedule:ReturnType<typeof buildAdmittedSchedule>;
-    try{schedule=buildAdmittedSchedule({projectId,rows:tasks.map(t=>({...t,open_provider_attempt:open.get(t.ticket_id)??false})),
-      reservations:reserved,declarations,capacity,leadershipNodes:leaders.map(a=>a.node_id),
+    try{schedule=buildAdmittedSchedule({projectId,rows:selectedTasks.map(t=>({...t,open_provider_attempt:open.get(t.ticket_id)??false})),
+      reservations:reserved,declarations,capacity:selectedCapacity,leadershipNodes:leaders.map(a=>a.node_id),
       busyNodes:busyNodes.slice(0,100).map(a=>a.node_id),nodeEvidenceTruncated:busyNodes.length>100});}
     catch{return fault('SCHEDULE_LEDGER_INVALID',423);}
+    return {schedule,observed_at_ms};
+}
+app.post('/v7/tasks/plan-batch/schedule',jsonRoute(async req=>{
+  const node=await nodeAuth(req),d=req.body;
+  if(!d||typeof d!=='object'||Array.isArray(d)||
+     Object.keys(d).sort().join('|')!=='agent_id|expected_master_epoch|project_id'||
+     !Number.isSafeInteger(d.expected_master_epoch)||d.expected_master_epoch<1)
+    return fault('SCHEDULE_INPUT_INVALID',400);
+  const agentId=requireId(d.agent_id),projectId=requireId(d.project_id);
+  return transaction(async c=>{
+    const ld=await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
+    const {schedule,observed_at_ms}=await admittedScheduleSnapshot(c,projectId,ld);
     await readyMaster(c,node.node_id,agentId,d.expected_master_epoch);
     const result={schema:'SUTRADHAR_ADMITTED_SCHEDULE_V1',agent_id:agentId,project_id:projectId,
       epoch:d.expected_master_epoch,observed_at_ms,...schedule};
@@ -2038,6 +2123,19 @@ app.post('/v7/tasks/claim',jsonRoute(async req=>{
       await requireNoOpenProviderAttempt(c,ticketId);
       if(locked.status!=='READY'||(d.expected_version!==undefined&&Number(d.expected_version)!==Number(locked.version)))
         fault('TASK_NOT_READY',409);
+      // A recorded assignment constrains even the legacy claim endpoint.
+      // No renderer-provided grant or stale receipt can bypass this check.
+      const assignment=await latestAssignment(c,ticketId);
+      if(assignment?.state==='AUTHORIZED'){
+        const blocker=assignmentClaimBlocker(assignment,{ticket_id:locked.ticket_id,project_id:locked.project_id,
+          agent_id:agentId,node_id:node.node_id,epoch:Number(ld.epoch),ticket_version:Number(locked.version),
+          baseline_sha:locked.baseline_sha,now_ms:await dbNow(c)});
+        if(blocker)return fault(blocker,409);
+        if(!Number.isSafeInteger(d.expected_version)||d.expected_version!==assignment.ticket_version)
+          return fault('ASSIGNMENT_EXACT_VERSION_REQUIRED',409);
+        await requireAssignmentCandidate(c,ld,assignment);
+        if(await dbNow(c)>=assignment.expires_at_ms)return fault('ASSIGNMENT_EXPIRED_OWNER_REVIEW_REQUIRED',409);
+      }
       const outstanding=await rows(c,'SELECT dependency_id FROM v7_dependencies WHERE ticket_id=?',[ticketId]);
       for(const dep of outstanding){const p=await one(c,'SELECT ticket_id,project_id,status FROM v7_tickets WHERE ticket_id=?',[dep.dependency_id]);
         if(p?.status!=='DONE'||p.ticket_id!==dep.dependency_id||p.project_id!==locked.project_id)fault('DEPENDENCY_UNVERIFIED',409);}
@@ -2067,6 +2165,7 @@ app.post('/v7/tasks/claim',jsonRoute(async req=>{
         [ticketId,agentId,Number(ld.epoch),leaseId]);
       await c.query('UPDATE v7_tickets SET status="CLAIMED",worker_agent_id=?,version=version+1,updated_at=UTC_TIMESTAMP(3) WHERE ticket_id=?',
         [agentId,ticketId]);
+      if(assignment?.state==='AUTHORIZED')await writeAssignment(c,transitionAssignment(assignment,assignment.assignment_id,'CONSUMED'),agentId);
       await event(c,'TASK_CLAIMED',agentId,Number(ld.epoch),ticketId);
       return {accepted:true,ticket_id:ticketId,lease_id:leaseId,epoch:Number(ld.epoch),version:Number(locked.version)+1,
         lease_seconds:600,write_scopes:scope};
