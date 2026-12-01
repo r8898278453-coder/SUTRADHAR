@@ -108,3 +108,10 @@ test('signed scheduler client uses only fixed read routes',async()=>{
     ['https://central.example.com/v7/cluster/state','GET','omit','error'],
     ['https://central.example.com/v7/tasks/plan-batch/schedule','POST','omit','error']]);
 });
+
+test('an authorized or stale Owner assignment hold never becomes another suggestion',()=>{
+  const r=build([ticket(1,{assignment_held:true}),ticket(2)],10);
+  assert.equal(r.suggested_count,1);assert.equal(r.items[0].candidate_for_manual_review,null);
+  assert.deepEqual(r.items[0].blockers,['OWNER_ASSIGNMENT_HELD']);
+  assert.equal(validateAdmittedSchedule(response(r),{agentId,projectId,epoch}).suggested_count,1);
+});
