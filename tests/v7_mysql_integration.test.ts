@@ -8,6 +8,7 @@ import {app,shutdownV7ForTests} from '../v7/central.ts';
 import {verifyRecoverySnapshot} from '../v7/recovery_validation.ts';
 import {verifyExistingAgentOnOwnNode} from '../v7/agent_restart_authority.ts';
 import {REVIEWED_V8_MIGRATION_SHA256} from '../v7/schema_compatibility.ts';
+import {qaEvidenceProposalId} from '../v7/qa_evidence.ts';
 // Run only against disposable MySQL database. No mocking SQL, no production credentials.
 const enabled=process.env.SUTRADHAR_RUN_V7_MYSQL_TEST==='1';
 test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover and QA gates',{skip:!enabled},async()=>{
@@ -848,6 +849,113 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
         assert.equal((await combined({...selected,execute:true})).code,400);
         assert.equal((await combined(selected,'not-owner')).code,401);
         assert.deepEqual(await scheduleBefore(),beforeCombined);
+        // Synthetic approved candidate ledger in a dedicated disposable project.
+        // Exercise real HTTP + MySQL authorization and signed start reservation;
+        // no Docker execution or actual Owner QA acceptance is asserted.
+        {
+          const project='project_combined_grant_ci',ticketIds=['ticket_combined_grant_a','ticket_combined_grant_b'];
+          await owner('CREATE_PROJECT',{project_id:project,display_name:'Combined QA grant CI',repository:'example/combined-grant-ci'});
+          await owner('GRANT_PROJECT_AGENT',{project_id:project,agent_id:d.agent_id,can_qa:true});
+          await owner('GRANT_PROJECT_AGENT',{project_id:project,agent_id:b.agent_id,can_qa:true});
+          const h=(x:string)=>crypto.createHash('sha256').update(x).digest('hex');
+          const baseSha='a'.repeat(40),imageSha='b'.repeat(64);
+          try{
+            for(let i=0;i<2;i++){
+              const ticket=ticketIds[i],dev=i===0?b:c,qa=i===0?c:b,
+                head=(i===0?'c':'d').repeat(40),tree=(i===0?'e':'f').repeat(40),
+                evidence=h(ticket+'-evidence');
+              await db.query('INSERT INTO v7_tickets(ticket_id,project_id,creator_agent_id,fingerprint,created_epoch,title,description,baseline_sha,branch_name,risk,scopes_json,criteria_json,status,version,worker_agent_id,candidate_head_sha,candidate_tree_sha) VALUES(?,?,?,?,?,?,?,?,?,"LOW",?,?,"INTEGRATING",5,?,?,?)',
+                [ticket,project,a.agent_id,h(ticket),expected_master_epoch,'Synthetic fixture','CI only',baseSha,'ai/'+ticket,
+                  JSON.stringify(['src/grant_'+i+'.ts']),JSON.stringify(['fixture']),dev.agent_id,head,tree]);
+              await db.query('INSERT INTO v7_events(event_type,actor,epoch,resource_id,payload_json) VALUES("TASK_PLANNED",?,?,?,?)',
+                [a.agent_id,expected_master_epoch,ticket,JSON.stringify({contract_keys:[]})]);
+              const proof={ticket_id:ticket,developer_agent_id:dev.agent_id,qa_agent_id:qa.agent_id,node_id:qa.node_id,
+                baseline_sha:baseSha,candidate_head_sha:head,candidate_tree_sha:tree,evidence_sha256:evidence,
+                evidence_ref:'sha256:'+evidence,passed:true,image_sha256:imageSha,bundle_sha256:h(ticket+'-bundle'),
+                archive_sha256:h(ticket+'-archive'),public_key_fingerprint_sha256:h(ticket+'-key'),signature_sha256:h(ticket+'-signature')};
+              await db.query('INSERT INTO v7_approvals(proposal_id,ticket_id,kind,justification,state) VALUES(?,?,"QA_EVIDENCE_REVIEW",?,"APPROVED")',
+                [qaEvidenceProposalId(proof),ticket,JSON.stringify(proof)]);
+              await db.query('INSERT INTO v7_qa_receipts(receipt_id,ticket_id,agent_id,head_sha,tree_sha,passed,evidence_sha256,evidence_ref) VALUES(?,?,?,?,?,1,?,?)',
+                [crypto.randomUUID(),ticket,qa.agent_id,head,tree,evidence,proof.evidence_ref]);
+            }
+            assert.equal((await a.heartbeat(expected_master_epoch)).code,200);
+            assert.equal((await d.heartbeat(expected_master_epoch)).code,200);
+            const preparation=await combined({project_id:project,ticket_ids:ticketIds});
+            assert.equal(preparation.code,200,JSON.stringify(preparation.body));
+            assert.equal(preparation.body.state,'PREPARATION_REVIEW_READY',JSON.stringify(preparation.body));
+            const m=preparation.body.manifest,manifest_sha256=preparation.body.manifest_sha256;
+            const localCore={schema:'SUTRADHAR_LOCAL_COMBINED_TREE_V1',project_id:project,epoch:expected_master_epoch,manifest_sha256,
+              baseline_sha:baseSha,baseline_tree_sha:'1'.repeat(40),baseline_bundle_sha256:h('baseline'),combined_tree_sha:'2'.repeat(40),
+              candidates:m.candidates.map((x:any)=>({ticket_id:x.ticket_id,candidate_head_sha:x.candidate_head_sha,
+                candidate_tree_sha:x.candidate_tree_sha,bundle_sha256:x.individual_qa.bundle_sha256,changed_path_count:1,delta_sha256:h(x.ticket_id)})),
+              changed_path_count:2,tree_entry_count:2,uncompressed_blob_bytes:12,archive_sha256:h('archive'),archive_size_bytes:3072,
+              archive_format:'USTAR_RAW_GIT_BLOBS_V1',excluded_combined_qa_node_ids:m.excluded_combined_qa_node_ids,
+              local_tree_union_verified:true,central_manifest_freshness_verified:false,baseline_remote_verified:false,combined_qa_verified:false,
+              semantic_independence_verified:false,execution_authorized:false,merge_authorized:false,git_published:false,read_only_source:true};
+            const local_proof={...localCore,proof_sha256:h(JSON.stringify(localCore))};
+            const payload={project_id:project,ticket_ids:ticketIds,manifest_sha256,local_proof,
+              qa_agent_id:d.agent_id,qa_node_id:d.node_id,image_sha256:imageSha,evidence_reviewed:true,no_execution_confirmed:true};
+            const command=(cmd:string,p:any,request_id='combined_grant_fixture_'+(++count))=>post('/v7/owner/command',{request_id,command:cmd,payload:p},admin);
+            const grantStatus=async(auth=admin)=>{
+              const res=await fetch(base+'/v7/owner/combined-qa-grant',{headers:{authorization:'Bearer '+auth}});
+              return {code:res.status,body:await res.json() as any};
+            };
+            assert.equal((await grantStatus('not-owner')).code,401);
+            assert.equal((await grantStatus()).body.grant,null);
+            assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,no_execution_confirmed:false})).code,400);
+            assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,manifest_sha256:h('wrong')})).code,409);
+            assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,image_sha256:h('wrong')})).code,409);
+            assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,local_proof:{...local_proof,proof_sha256:h('wrong')}})).code,400);
+            assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,qa_agent_id:b.agent_id,qa_node_id:b.node_id})).code,409);
+            const req='combined_grant_fixture_exact_'+(++count);
+            const granted=await command('AUTHORIZE_COMBINED_QA',payload,req);
+            assert.equal(granted.code,200,JSON.stringify(granted.body));assert.equal(granted.body.state.grant.state,'AUTHORIZED');
+            assert.equal(granted.body.state.manual_execution_authorized,false);
+            assert.deepEqual((await command('AUTHORIZE_COMBINED_QA',payload,req)).body,granted.body);
+            assert.equal((await command('AUTHORIZE_COMBINED_QA',payload)).code,409);
+            const firstGrant=granted.body.state.grant,grantRead=await grantStatus();
+            assert.equal(grantRead.body.grant.grant_id,firstGrant.grant_id);assert.equal(grantRead.body.active,true);
+            assert.equal((await command('CANCEL_COMBINED_QA',{grant_id:'combinedqa_'+'0'.repeat(32),evidence_reviewed:true})).code,409);
+            const cancelled=await command('CANCEL_COMBINED_QA',{grant_id:firstGrant.grant_id,evidence_reviewed:true});
+            assert.equal(cancelled.code,200);assert.equal((await grantStatus()).body.grant.state,'CANCELLED');
+            const next=await command('AUTHORIZE_COMBINED_QA',payload);
+            assert.equal(next.code,200,JSON.stringify(next.body));const g=next.body.state.grant;
+            const packet={agent_id:d.agent_id,project_id:project,expected_master_epoch,grant_id:g.grant_id,
+              manifest_sha256,proof_sha256:g.proof_sha256,archive_sha256:g.archive_sha256,image_sha256:g.image_sha256};
+            const check=()=>d.signed('/v7/combined-qa/grant/check',packet);
+            const reserved=()=>d.signed('/v7/combined-qa/grant/reserve-start',packet);
+            const checked=await check();
+            assert.equal(checked.code,200,JSON.stringify(checked.body));assert.equal(checked.body.start_reserved,false);
+            assert.equal(checked.body.read_only,true);assert.equal(checked.body.manual_execution_authorized,false);
+            assert.equal((await b.signed('/v7/combined-qa/grant/check',{...packet,agent_id:b.agent_id})).code,404);
+            assert.equal((await d.signed('/v7/combined-qa/grant/check',{...packet,archive_sha256:h('wrong')})).code,409);
+            assert.equal((await d.signed('/v7/combined-qa/grant/check',{...packet,expected_master_epoch:expected_master_epoch+1})).code,409);
+            await db.query('UPDATE v7_agents SET status="BUSY" WHERE agent_id=?',[d.agent_id]);
+            try{assert.equal((await check()).code,409);}finally{await db.query('UPDATE v7_agents SET status="IDLE" WHERE agent_id=?',[d.agent_id]);}
+            const [startsA,startsB]=await Promise.all([reserved(),reserved()]);
+            assert.deepEqual([startsA.code,startsB.code].sort(),[200,409]);
+            const acceptedStart=startsA.code===200?startsA:startsB;
+            assert.equal(acceptedStart.body.start_reserved,true);assert.equal(acceptedStart.body.grant.state,'START_RESERVED');
+            assert.equal(acceptedStart.body.manual_execution_authorized,false);
+            assert.equal(acceptedStart.body.combined_qa_verified,false);
+            assert.equal((await check()).code,409);assert.equal((await reserved()).code,409);
+            assert.equal((await command('CANCEL_COMBINED_QA',{grant_id:g.grant_id,evidence_reviewed:true})).code,409);
+            assert.equal((await command('CLOSE_COMBINED_QA',{grant_id:g.grant_id,evidence_reviewed:true,local_attempt_reconciled:false})).code,400);
+            const closed=await command('CLOSE_COMBINED_QA',{grant_id:g.grant_id,evidence_reviewed:true,local_attempt_reconciled:true});
+            assert.equal(closed.code,200);assert.equal((await grantStatus()).body.grant.state,'CLOSED');
+            assert.equal((await grantStatus()).body.active,false);
+            const [unchanged]:any=await db.query('SELECT status,version FROM v7_tickets WHERE project_id=? ORDER BY ticket_id',[project]);
+            assert.deepEqual(unchanged.map((t:any)=>[t.status,Number(t.version)]),[['INTEGRATING',5],['INTEGRATING',5]]);
+          }finally{
+            // Test-only fixture cleanup; retained grant events are terminal audit evidence.
+            await db.query('DELETE FROM v7_qa_receipts WHERE ticket_id IN (?,?)',ticketIds);
+            await db.query('DELETE FROM v7_approvals WHERE ticket_id IN (?,?)',ticketIds);
+            await db.query('DELETE FROM v7_tickets WHERE project_id=?',[project]);
+            await db.query('DELETE FROM v7_project_agents WHERE project_id=?',[project]);
+            await db.query('DELETE FROM v7_projects WHERE project_id=?',[project]);
+            await db.query('DELETE FROM v7_events WHERE event_type="TASK_PLANNED" AND resource_id IN (?,?)',ticketIds);
+          }
+        }
         const receiptQuery={agent_id:a.agent_id,project_id,request_id:envelope.request_id,
           preview_sha256:reviewed.body.preview_sha256};
         const historical=await a.signed('/v7/tasks/plan-batch/receipt',receiptQuery);
