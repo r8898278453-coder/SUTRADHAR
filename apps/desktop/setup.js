@@ -83,6 +83,10 @@ async function loadStatus(){
     get('workerSubmit').disabled=!approvedReadOnly;
     get('workerExport').disabled=!approvedReadOnly;
     get('workerQAInspect').disabled=!approvedReadOnly;
+    get('workerCombinedGrantCheck').disabled=!approvedReadOnly||combinedGrantChecking;
+    if(combinedGrantObservation&&(!approvedReadOnly||Number(s.centralReport?.epoch)!==combinedGrantObservation.epoch||s.centralReport?.phase!=='READY'||
+       Date.now()-combinedGrantObservation.receivedAt>=60000||
+       get('workerAgent').value!==combinedGrantObservation.agent))clearCombinedGrantCheck('Grant observation expired or identity changed. Inspect again.');
     get('workerQARun').disabled=!approvedReadOnly||!s.qaRunnerConfigured;
     get('workerQARecover').disabled=!approvedReadOnly||!s.qaRunnerConfigured;
     get('workerQAAttest').disabled=!approvedReadOnly;
@@ -99,7 +103,7 @@ async function loadStatus(){
       s.enrollmentState!=='SUBMITTED'||!s.nodeId;
     if(s.enrollmentRequested){get('code').value='';get('code').placeholder='Already enrolled; code not required for later starts';}
   }catch(e){get('status').textContent='Could not read local status: '+String(e.message||e);
-    masterAvailable=false;clearMasterCapacity('Local status unavailable. Inspect again.');clearMasterRemoteBaseline('Local status unavailable. Inspect again.');updateMasterControls();}
+    masterAvailable=false;clearCombinedGrantCheck('Local status unavailable. Inspect again.');clearMasterCapacity('Local status unavailable. Inspect again.');clearMasterRemoteBaseline('Local status unavailable. Inspect again.');updateMasterControls();}
 }
 get('inspectCrashEvidence').addEventListener('click',async()=>{
   const button=get('inspectCrashEvidence'),output=get('crashEvidence');
@@ -1129,6 +1133,33 @@ get('workerQAInspect').addEventListener('click',async()=>{
     output.textContent='QA inspection blocked: '+String(error?.message||error)+
       '. Do not execute the bundle or manually force a Git import. Ask the Owner to review the mismatch.';
   }finally{await loadStatus();}
+});
+let combinedGrantObservation=null,combinedGrantChecking=false,combinedGrantRevision=0;
+function clearCombinedGrantCheck(message){
+  combinedGrantObservation=null;combinedGrantRevision++;
+  get('workerCombinedGrantStatus').textContent=message;
+}
+get('workerAgent').addEventListener('change',()=>clearCombinedGrantCheck('Agent changed. Inspect again.'));
+get('workerCombinedGrantCheck').addEventListener('click',async()=>{
+  if(combinedGrantChecking||get('workerCombinedGrantCheck').disabled)return;
+  const agent=get('workerAgent').value;
+  clearCombinedGrantCheck('Choose the Owner grant-review JSON. No test will run.');
+  const revision=combinedGrantRevision;
+  combinedGrantChecking=true;get('workerCombinedGrantCheck').disabled=true;
+  try{
+    const r=await api.checkCombinedGrant(agent);
+    if(combinedGrantRevision!==revision||get('workerAgent').value!==agent)return;
+    if(r.canceled){clearCombinedGrantCheck('Grant check canceled. No test or start reservation.');return;}
+    if(!r||r.schema!=='SUTRADHAR_DESKTOP_COMBINED_QA_GRANT_CHECK_V1'||r.qa_agent_id!==agent||
+       r.read_only!==true||['archive_bytes_verified','manual_execution_authorized','automatic_execution_allowed',
+         'combined_qa_verified','merge_authorized','start_reserved'].some(k=>r[k]!==false)||
+       !Number.isSafeInteger(r.epoch)||r.epoch<1||!Number.isSafeInteger(r.observed_at_ms)||
+       !Number.isSafeInteger(r.expires_at_ms)||r.expires_at_ms<=r.observed_at_ms)
+      throw Error('Invalid grant observation');
+    combinedGrantObservation={agent,epoch:r.epoch,receivedAt:Date.now()};
+    get('workerCombinedGrantStatus').textContent='Point-in-time Central grant check only. Archive bytes NOT checked. No start reservation, execution, QA pass or merge.\n'+JSON.stringify(r,null,2);
+  }catch{if(combinedGrantRevision===revision)clearCombinedGrantCheck('Grant check blocked or unavailable. Ask Owner to inspect current grant.');}
+  finally{combinedGrantChecking=false;await loadStatus();}
 });
 get('workerQARun').addEventListener('click',async()=>{
   const output=get('workerTasks'),button=get('workerQARun');
