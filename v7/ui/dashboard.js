@@ -750,6 +750,7 @@ $('connect').onclick=async()=>{
   resetAssignment('Owner session changed. Inspect the assignment again.',true);
   resetUpstreamReview('Owner session changed. Inspect the upstream baseline again.',true);
   resetCombinedQaReview('Owner session changed. Inspect the selected candidates again.',true);
+  resetCombinedGrant('Owner session changed. Inspect grant again.',true);
   key=$('key').value;$('key').value='';
   try{
     await refresh();
@@ -778,6 +779,7 @@ $('disconnect').onclick=()=>{
   resetAssignment('Owner session changed. Inspect the assignment again.',true);
   resetUpstreamReview('Owner session changed. Inspect the upstream baseline again.',true);
   resetCombinedQaReview('Owner session changed. Inspect the selected candidates again.',true);
+  resetCombinedGrant('Owner session changed. Inspect grant again.',true);
   gitRecoverySnapshot=null;
   $('node-recovery-local-json').value='';$('node-recovery-pin').value='';
   invalidateOwnerRecoveryDisplay(
@@ -1807,3 +1809,120 @@ $('combined-qa-load').onclick=async()=>{
   }catch{if(current())value('combined-qa-status','Combined QA preparation unavailable or invalid. HOLD. No execution or merge authorized.');}
   finally{if(current()){combinedQaBusy=false;$('combined-qa-load').disabled=false;}}
 };
+
+// Explicit combined QA intent only; no sandbox start from the Owner browser.
+let grantView=null,grantBusy=false,grantRevision=0;
+const grantHash=x=>typeof x==='string'&&x.length===64&&/^[a-f0-9]{64}$/.test(x);
+const grantFields=['agent','node','image','proof'];
+function combinedGrantPayload(){
+  const raw=$('combined-grant-proof').value;
+  if(raw.length>16000)throw Error('COMBINED_GRANT_PROOF');
+  const p=JSON.parse(raw),qa_agent_id=$('combined-grant-agent').value,qa_node_id=$('combined-grant-node').value,
+    image_sha256=$('combined-grant-image').value;
+  if(!p||p.schema!=='SUTRADHAR_LOCAL_COMBINED_TREE_V1'||!assignmentId(p.project_id)||
+     !assignmentId(qa_agent_id)||!assignmentId(qa_node_id)||!grantHash(image_sha256)||!grantHash(p.manifest_sha256)||
+     !grantHash(p.archive_sha256)||!grantHash(p.proof_sha256)||!Array.isArray(p.candidates)||p.candidates.length<2||
+     p.candidates.length>10||p.candidates.some(t=>!assignmentId(t?.ticket_id))||
+     new Set(p.candidates.map(t=>t.ticket_id.toLowerCase())).size!==p.candidates.length||
+     p.execution_authorized!==false||p.merge_authorized!==false||p.combined_qa_verified!==false)
+    throw Error('COMBINED_GRANT_PROOF');
+  return {project_id:p.project_id,ticket_ids:p.candidates.map(t=>t.ticket_id).sort(),manifest_sha256:p.manifest_sha256,
+    local_proof:p,qa_agent_id,qa_node_id,image_sha256,evidence_reviewed:true,no_execution_confirmed:true};
+}
+function grantControls(){
+  const live=Boolean(key&&!$('dashboard').hidden&&!grantBusy&&grantView);
+  const state=grantView?.grant?.state;
+  let valid=false;try{combinedGrantPayload();valid=true;}catch{}
+  for(const f of [...grantFields,'inspect'])$('combined-grant-'+f).disabled=grantBusy;
+  $('combined-grant-reviewed').disabled=!live;
+  $('combined-grant-reconciled').disabled=!live||state!=='START_RESERVED';
+  const consent=live&&$('combined-grant-reviewed').checked;
+  $('combined-grant-authorize').disabled=!consent||grantView.active||!valid;
+  $('combined-grant-cancel').disabled=!consent||state!=='AUTHORIZED';
+  $('combined-grant-close').disabled=!consent||state!=='START_RESERVED'||!$('combined-grant-reconciled').checked;
+}
+function resetCombinedGrant(message,clear=false){
+  grantRevision++;grantView=null;grantBusy=false;
+  if(clear)for(const f of grantFields)$('combined-grant-'+f).value='';
+  $('combined-grant-reviewed').checked=false;$('combined-grant-reconciled').checked=false;
+  value('combined-grant-status',message);grantControls();
+}
+function validateGrantState(g){
+  const positive=x=>Number.isSafeInteger(x)&&x>0;
+  if(!g||g.schema!=='SUTRADHAR_COMBINED_QA_GRANT_V1'||!/^combinedqa_[a-f0-9]{32}$/.test(g.grant_id||'')||
+     String(g.grant_id).length!==43||!['AUTHORIZED','START_RESERVED','CANCELLED','CLOSED'].includes(g.state)||
+     ![g.project_id,g.qa_agent_id,g.qa_node_id,g.qa_boot_id].every(assignmentId)||
+     ![g.manifest_sha256,g.proof_sha256,g.archive_sha256,g.image_sha256,g.qa_key_sha256].every(grantHash)||
+     typeof g.combined_tree_sha!=='string'||g.combined_tree_sha.length!==40||!/^[a-f0-9]{40}$/.test(g.combined_tree_sha)||
+     !positive(g.epoch)||!positive(g.issued_at_ms)||!positive(g.expires_at_ms)||g.expires_at_ms-g.issued_at_ms!==300000||
+     !positive(g.archive_size_bytes)||g.archive_size_bytes>32*1024*1024||g.archive_size_bytes%512!==0||
+     !Array.isArray(g.ticket_ids)||g.ticket_ids.length<2||g.ticket_ids.length>10||!g.ticket_ids.every(assignmentId)||
+     new Set(g.ticket_ids.map(x=>x.toLowerCase())).size!==g.ticket_ids.length||
+     JSON.stringify(g.ticket_ids)!==JSON.stringify([...g.ticket_ids].sort()))throw Error('COMBINED_GRANT_RESPONSE');
+  const started=['START_RESERVED','CLOSED'].includes(g.state),closed=['CANCELLED','CLOSED'].includes(g.state);
+  if(started?(!positive(g.start_reserved_at_ms)||g.start_reserved_at_ms<g.issued_at_ms||g.start_reserved_at_ms>=g.expires_at_ms):g.start_reserved_at_ms!==null)
+    throw Error('COMBINED_GRANT_RESPONSE');
+  if(closed?(!positive(g.closed_at_ms)||g.closed_at_ms<(g.start_reserved_at_ms??g.issued_at_ms)):g.closed_at_ms!==null)
+    throw Error('COMBINED_GRANT_RESPONSE');
+  return g;
+}
+const grantNoAuthority=d=>d&&['manual_execution_authorized','automatic_execution_allowed','combined_qa_verified','merge_authorized'].every(k=>d[k]===false);
+function validateGrantView(d){
+  if(!d||d.schema!=='SUTRADHAR_COMBINED_QA_GRANT_REVIEW_V1'||!grantNoAuthority(d)||d.read_only!==true||
+     !Number.isSafeInteger(d.epoch)||d.epoch<0||!Number.isSafeInteger(d.observed_at_ms)||d.observed_at_ms<=0||
+     !['active','expired','stale_epoch'].every(k=>typeof d[k]==='boolean'))throw Error('COMBINED_GRANT_RESPONSE');
+  const g=d.grant===null?null:validateGrantState(d.grant);
+  if(d.active!==Boolean(g&&['AUTHORIZED','START_RESERVED'].includes(g.state))||
+     d.expired!==Boolean(g?.state==='AUTHORIZED'&&d.observed_at_ms>=g.expires_at_ms)||
+     d.stale_epoch!==Boolean(g?.state==='AUTHORIZED'&&g.epoch!==d.epoch))throw Error('COMBINED_GRANT_RESPONSE');
+  return d;
+}
+function displayGrant(d){
+  grantView=d;$('combined-grant-reviewed').checked=false;$('combined-grant-reconciled').checked=false;
+  value('combined-grant-status',(d.expired||d.stale_epoch||d.grant?.state==='START_RESERVED'?'HOLD: reconcile current grant. ':'')+
+    'Intent only; no execution, combined QA or merge authority.\n'+JSON.stringify(d,null,2));grantControls();
+}
+const fetchGrant=()=>request('/v7/owner/combined-qa-grant',{redirect:'error'});
+for(const f of grantFields)$('combined-grant-'+f).addEventListener('input',()=>{
+  $('combined-grant-reviewed').checked=false;$('combined-grant-reconciled').checked=false;grantControls();
+});
+for(const f of ['reviewed','reconciled'])$('combined-grant-'+f).addEventListener('change',grantControls);
+$('combined-grant-inspect').onclick=async()=>{
+  if(!key||grantBusy||$('dashboard').hidden)return;
+  resetCombinedGrant('Inspecting durable combined QA grant…');
+  const session=ownerSessionVersion,original=key,rev=++grantRevision;
+  const current=()=>ownerSessionVersion===session&&key===original&&grantRevision===rev&&!$('dashboard').hidden;
+  grantBusy=true;grantControls();
+  try{const d=validateGrantView(await fetchGrant());if(current())displayGrant(d);}
+  catch{if(current())value('combined-grant-status','Grant inspection unavailable or invalid. HOLD.');}
+  finally{if(current()){grantBusy=false;grantControls();}}
+};
+async function submitCombinedGrant(action){
+  grantControls();if($('combined-grant-'+action).disabled)return;
+  const payload=action==='authorize'?combinedGrantPayload():
+    {grant_id:grantView.grant.grant_id,evidence_reviewed:true,...(action==='close'?{local_attempt_reconciled:true}:{})};
+  if(!confirm(action==='authorize'?'Authorize one combined QA intent for '+payload.qa_agent_id+' on '+payload.qa_node_id+'? No execution allowed.':
+    action==='cancel'?'Cancel unused grant '+payload.grant_id+'?':'Close exact reconciled start hold '+payload.grant_id+'? This does not establish a QA pass.'))return;
+  const session=ownerSessionVersion,original=key,rev=++grantRevision,request_id='combined_grant_'+crypto.randomUUID().replaceAll('-','');
+  const current=()=>ownerSessionVersion===session&&key===original&&grantRevision===rev&&!$('dashboard').hidden;
+  grantBusy=true;grantControls();
+  try{
+    const command=action==='authorize'?'AUTHORIZE_COMBINED_QA':action==='cancel'?'CANCEL_COMBINED_QA':'CLOSE_COMBINED_QA';
+    const receipt=await request('/v7/owner/command',{method:'POST',redirect:'error',body:JSON.stringify({request_id,command,payload})});
+    if(!current())return;
+    const g=validateGrantState(receipt?.state?.grant);
+    if(receipt?.accepted!==true||receipt.receipt_id!==request_id||!grantNoAuthority(receipt.state)||
+       g.state!==(action==='authorize'?'AUTHORIZED':action==='cancel'?'CANCELLED':'CLOSED')||
+       (action==='authorize'?(g.project_id!==payload.project_id||g.qa_agent_id!==payload.qa_agent_id||
+         g.qa_node_id!==payload.qa_node_id||g.manifest_sha256!==payload.manifest_sha256||
+         g.image_sha256!==payload.image_sha256||g.proof_sha256!==payload.local_proof.proof_sha256||
+         g.archive_sha256!==payload.local_proof.archive_sha256||JSON.stringify(g.ticket_ids)!==JSON.stringify(payload.ticket_ids)):
+         g.grant_id!==payload.grant_id))throw Error('COMBINED_GRANT_RECEIPT');
+    const d=validateGrantView(await fetchGrant());
+    if(!current())return;
+    if(d.grant?.grant_id!==g.grant_id||d.grant.state!==g.state)throw Error('COMBINED_GRANT_READBACK');
+    displayGrant(d);
+  }catch{if(current())resetCombinedGrant('Grant change not verified. Inspect current durable state. No automatic retry.');}
+  finally{if(current()){grantBusy=false;grantControls();}}
+}
+for(const action of ['authorize','cancel','close'])$('combined-grant-'+action).onclick=()=>submitCombinedGrant(action);
