@@ -749,6 +749,7 @@ $('connect').onclick=async()=>{
   resetUsage('Owner session changed. Inspect ticket usage.',true);
   resetAssignment('Owner session changed. Inspect the assignment again.',true);
   resetUpstreamReview('Owner session changed. Inspect the upstream baseline again.',true);
+  resetCombinedQaReview('Owner session changed. Inspect the selected candidates again.',true);
   key=$('key').value;$('key').value='';
   try{
     await refresh();
@@ -776,6 +777,7 @@ $('disconnect').onclick=()=>{
   resetUsage('Owner session changed. Inspect ticket usage.',true);
   resetAssignment('Owner session changed. Inspect the assignment again.',true);
   resetUpstreamReview('Owner session changed. Inspect the upstream baseline again.',true);
+  resetCombinedQaReview('Owner session changed. Inspect the selected candidates again.',true);
   gitRecoverySnapshot=null;
   $('node-recovery-local-json').value='';$('node-recovery-pin').value='';
   invalidateOwnerRecoveryDisplay(
@@ -1735,4 +1737,72 @@ $('upstream-load').onclick=async()=>{
       '\n'+JSON.stringify(d,null,2));
   }catch{if(current())value('upstream-status','Upstream inspection unavailable or invalid. HOLD. No claim or execution authorized.');}
   finally{if(current()){upstreamBusy=false;$('upstream-load').disabled=false;}}
+};
+
+// Preparation-only combined QA manifest: never starts a combined test.
+let combinedQaRevision=0,combinedQaBusy=false;
+function resetCombinedQaReview(message,clear=false){
+  combinedQaRevision++;combinedQaBusy=false;
+  if(clear){$('combined-qa-project').value='';$('combined-qa-tickets').value='';}
+  value('combined-qa-status',message);$('combined-qa-load').disabled=false;
+}
+function combinedQaInput(){
+  const project_id=$('combined-qa-project').value,raw=$('combined-qa-tickets').value;
+  if(raw.length>1020||!assignmentId(project_id))throw Error('INVALID_COMBINED_QA_SELECTION');
+  const ticket_ids=raw.split(/\r?\n/).filter(x=>x!=='').sort();
+  if(ticket_ids.length<2||ticket_ids.length>10||!ticket_ids.every(assignmentId)||
+     new Set(ticket_ids.map(x=>x.toLowerCase())).size!==ticket_ids.length)throw Error('INVALID_COMBINED_QA_SELECTION');
+  return {project_id,ticket_ids};
+}
+function validateCombinedQaReview(d,input){
+  const hash=x=>typeof x==='string'&&x.length===64&&/^[a-f0-9]{64}$/.test(x);
+  const sha=x=>typeof x==='string'&&x.length===40&&/^[a-f0-9]{40}$/.test(x);
+  const flags=['combined_tree_verified','combined_qa_verified','baseline_remote_verified','semantic_independence_verified',
+    'automatic_execution_allowed','merge_authorized','provider_sent'];
+  if(!d||d.schema!=='SUTRADHAR_COMBINED_QA_REVIEW_V1'||d.project_id!==input.project_id||
+     JSON.stringify(d.ticket_ids)!==JSON.stringify(input.ticket_ids)||d.read_only!==true||
+     flags.some(k=>d[k]!==false)||!['PREPARATION_REVIEW_READY','HOLD'].includes(d.state)||
+     !Number.isSafeInteger(d.epoch)||d.epoch<0||!Number.isSafeInteger(d.observed_at_ms)||d.observed_at_ms<=0||
+     !Array.isArray(d.items)||d.items.length!==input.ticket_ids.length||
+     !Array.isArray(d.global_blockers)||!Array.isArray(d.conflicts)||
+     !Array.isArray(d.excluded_combined_qa_node_ids)||d.excluded_combined_qa_node_ids.length>10||
+     d.excluded_combined_qa_node_ids.some(x=>!assignmentId(x))||
+     d.items.some((t,i)=>!t||t.ticket_id!==input.ticket_ids[i]||!Number.isSafeInteger(t.version)||t.version<1||
+       !sha(t.baseline_sha)||!hash(t.scope_sha256)||(t.contract_sha256!==null&&!hash(t.contract_sha256))||
+       !Array.isArray(t.blockers)))throw Error('COMBINED_QA_RESPONSE_INVALID');
+  if(d.state==='HOLD'){
+    if(d.manifest!==null||d.manifest_sha256!==null||(!d.global_blockers.length&&!d.items.some(t=>t.blockers.length)))
+      throw Error('COMBINED_QA_RESPONSE_INVALID');
+  }else{
+    const m=d.manifest;
+    if(!m||m.schema!=='SUTRADHAR_COMBINED_QA_PREPARATION_V1'||m.project_id!==d.project_id||m.epoch!==d.epoch||
+       !hash(d.manifest_sha256)||!sha(m.baseline_sha)||d.global_blockers.length||d.conflicts.length||
+       JSON.stringify(m.candidates)!==JSON.stringify(d.items)||
+       JSON.stringify(m.excluded_combined_qa_node_ids)!==JSON.stringify(d.excluded_combined_qa_node_ids)||
+       d.items.some(t=>t.blockers.length||t.status!=='INTEGRATING'||t.baseline_sha!==m.baseline_sha||
+         !sha(t.candidate_head_sha)||!sha(t.candidate_tree_sha)||!hash(t.contract_sha256)||!assignmentId(t.developer_node_id)||
+         !t.individual_qa||!hash(t.individual_qa.evidence_sha256)||!assignmentId(t.individual_qa.qa_agent_id)||
+         !assignmentId(t.individual_qa.qa_node_id)||!d.excluded_combined_qa_node_ids.includes(t.developer_node_id)))
+      throw Error('COMBINED_QA_RESPONSE_INVALID');
+  }
+  return d;
+}
+for(const f of ['project','tickets'])$('combined-qa-'+f).addEventListener('input',()=>resetCombinedQaReview('Selection changed. Inspect again.'));
+$('combined-qa-load').onclick=async()=>{
+  if(!key||combinedQaBusy||$('dashboard').hidden)return;
+  let input;
+  resetCombinedQaReview('Reviewing selected candidate evidence…');
+  try{input=combinedQaInput();}catch{value('combined-qa-status','Enter an exact project ID and 2–10 distinct ticket IDs, one per line.');return;}
+  const session=ownerSessionVersion,originalKey=key,revision=++combinedQaRevision;
+  const current=()=>key===originalKey&&ownerSessionVersion===session&&combinedQaRevision===revision&&!$('dashboard').hidden;
+  combinedQaBusy=true;$('combined-qa-load').disabled=true;
+  try{
+    const d=validateCombinedQaReview(await request('/v7/owner/combined-qa-review',{method:'POST',redirect:'error',body:JSON.stringify(input)}),input);
+    if(!current())return;
+    value('combined-qa-status',(d.state==='PREPARATION_REVIEW_READY'?
+      'Preparation manifest only. Central digest supplied; actual combined tree, remote baseline and combined QA NOT verified.':
+      'HOLD: selected candidates do not satisfy preparation review.')+
+      ' No execution or merge authorized.\n'+JSON.stringify(d,null,2));
+  }catch{if(current())value('combined-qa-status','Combined QA preparation unavailable or invalid. HOLD. No execution or merge authorized.');}
+  finally{if(current()){combinedQaBusy=false;$('combined-qa-load').disabled=false;}}
 };
