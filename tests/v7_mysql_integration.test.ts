@@ -803,6 +803,30 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
         assert.equal(admittedSchedule.body.automatic_execution_allowed,false);
         assert.equal(admittedSchedule.body.task_claimability_verified,false);
         assert.deepEqual(await scheduleBefore(),beforeSchedule);
+        // No live GitHub token or external request: pending and absent
+        // dependencies must be classified solely by the durable DB state.
+        const upstream=async(ticket:string,auth=admin)=>{
+          const res=await fetch(base+'/v7/owner/upstream-baseline/'+encodeURIComponent(ticket),{headers:{authorization:'Bearer '+auth}});
+          return {code:res.status,body:await res.json() as any};
+        };
+        const beforeUpstream=await scheduleBefore();
+        const noDeps=await upstream(first.ticket_id);
+        assert.equal(noDeps.code,200,JSON.stringify(noDeps.body));
+        assert.equal(noDeps.body.state,'NO_DEPENDENCIES');
+        assert.equal(noDeps.body.remote_baseline_tip_matched,false);
+        const pending=await upstream(second.ticket_id);
+        assert.equal(pending.code,200,JSON.stringify(pending.body));
+        assert.equal(pending.body.state,'BLOCKED');
+        assert.equal(pending.body.error_code,'UPSTREAM_LEDGER_REVIEW_REQUIRED');
+        assert.deepEqual(pending.body.dependencies.map((x:any)=>[x.dependency_id,x.status,x.blocker,x.ancestry_verified]),
+          [[first.ticket_id,'READY','DEPENDENCY_NOT_DONE',false]]);
+        assert.equal(pending.body.claim_authorized,false);
+        assert.equal(pending.body.combined_qa_verified,false);
+        assert.equal(pending.body.upstream_content_verified,false);
+        assert.equal((await upstream(second.ticket_id.toUpperCase())).code,404);
+        assert.equal((await upstream('ticket_missing_000')).code,404);
+        assert.equal((await upstream(second.ticket_id,'not-owner')).code,401);
+        assert.deepEqual(await scheduleBefore(),beforeUpstream);
         const receiptQuery={agent_id:a.agent_id,project_id,request_id:envelope.request_id,
           preview_sha256:reviewed.body.preview_sha256};
         const historical=await a.signed('/v7/tasks/plan-batch/receipt',receiptQuery);
