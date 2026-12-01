@@ -16,6 +16,7 @@ import {inspectGitRemote} from './git_remote.ts';
 import {inspectRemoteBaseline} from './remote_baseline.ts';
 import {collectUpstreamEvidence,observeUpstreamBaseline,UPSTREAM_LIMIT} from './upstream_baseline.ts';
 import {buildCombinedQaReview,parseCombinedTicketIds} from './combined_qa_review.ts';
+import {validateCombinedLocalProof,authorizeCombinedGrant,validateCombinedGrant,combinedGrantActive,combinedGrantBlocker,transitionCombinedGrant,assessCombinedQaDevice,COMBINED_GRANT_RESOURCE,type CombinedGrant} from './combined_qa_grant.ts';
 import {inspectGithubPrReview} from './pr_review.ts';
 import {chooseLeader,chooseBackups,firstElectionOpen,ID_RE,SHA_RE,safeScope,scopesOverlap,digest,validTaskBranch,isProtectedScope,parseContractKeys,contractReservationConflicts,orderTaskBatch} from './rules.ts';
 import {checkMaintenanceIntent,checkDrainStart} from './maintenance.ts';
@@ -476,6 +477,53 @@ async function requireAssignmentCandidate(c:PoolConnection,ld:any,record:Assignm
 async function writeAssignment(c:PoolConnection,record:AssignmentRecord,actor:string){
   await event(c,'OWNER_WORKER_ASSIGNMENT_STATE',actor,record.epoch,record.ticket_id,record);
 }
+// One cluster-wide active combined QA intent. An expired authorization or
+// uncertain reserved start remains a hold; only exact Owner reconciliation clears it.
+async function latestCombinedGrant(c:PoolConnection):Promise<CombinedGrant|null>{
+  const row=await one(c,'SELECT resource_id,actor,epoch,payload_json FROM v7_events WHERE event_type="COMBINED_QA_GRANT_STATE" AND resource_id=? ORDER BY event_id DESC LIMIT 1',[COMBINED_GRANT_RESOURCE]);
+  if(!row)return null;
+  try{
+    const g=validateCombinedGrant(typeof row.payload_json==='string'?JSON.parse(row.payload_json):row.payload_json);
+    if(row.resource_id!==COMBINED_GRANT_RESOURCE||Number(row.epoch)!==g.epoch||
+       row.actor!==(g.state==='START_RESERVED'?g.qa_agent_id:'owner:web'))throw Error('identity');
+    return g;
+  }catch{return fault('COMBINED_QA_GRANT_LEDGER_INVALID',423);}
+}
+async function recordCombinedGrant(c:PoolConnection,g:CombinedGrant,actor:string){
+  await event(c,'COMBINED_QA_GRANT_STATE',actor,g.epoch,COMBINED_GRANT_RESOURCE,g);
+}
+async function requireCombinedQaDevice(c:PoolConnection,ld:any,projectId:string,agentId:string,nodeId:string,manifest:NonNullable<ReturnType<typeof buildCombinedQaReview>['manifest']>){
+  if(ld.paused||ld.phase!=='READY'||Number(ld.epoch)!==manifest.epoch||!await approvedMasterLease(c,ld))
+    return fault('COMBINED_QA_MASTER_NOT_READY',423);
+  const roleIds=[ld.master_agent_id,ld.backup1,ld.backup2].filter(x=>x!==null);
+  const roles=await rows(c,'SELECT agent_id,node_id FROM v7_agents WHERE agent_id IN ('+roleIds.map(()=>'?').join(',')+')',roleIds);
+  if(roles.length!==roleIds.length||roleIds.some(x=>!roles.some(a=>a.agent_id===x)))return fault('COMBINED_QA_LEADERSHIP_INVALID',423);
+  const master=roles.find(x=>x.agent_id===ld.master_agent_id);
+  if(!master)return fault('COMBINED_QA_MASTER_NOT_READY',423);
+  await readyMaster(c,master.node_id,ld.master_agent_id,manifest.epoch);
+  const a=await one(c,
+    'SELECT a.agent_id,a.node_id,a.state AS agent_state,a.qa_eligible,a.status,n.state AS node_state,n.boot_id,n.public_key_pem,pa.project_id,pa.can_qa,'+
+    'TIMESTAMPDIFF(MICROSECOND,a.last_seen,UTC_TIMESTAMP(3)) DIV 1000 AS agent_age_ms,'+
+    'TIMESTAMPDIFF(MICROSECOND,n.last_seen,UTC_TIMESTAMP(3)) DIV 1000 AS node_age_ms,'+
+    'EXISTS(SELECT 1 FROM v7_pc_maintenance_fences f WHERE f.node_id=a.node_id) AS maintenance_fenced,'+
+    'EXISTS(SELECT 1 FROM v7_agents sibling WHERE sibling.node_id=a.node_id AND ('+
+    'sibling.active_ticket IS NOT NULL OR sibling.status<>"IDLE" OR '+
+    'EXISTS(SELECT 1 FROM v7_leases l WHERE l.agent_id=sibling.agent_id AND l.revoked=0 AND l.expires_at>UTC_TIMESTAMP(3)) OR '+
+    'EXISTS(SELECT 1 FROM v7_tickets t WHERE t.worker_agent_id=sibling.agent_id AND t.status IN ("CLAIMED","RUNNING","CHECKPOINTED","TEST_FAILED","SUBMITTED_FOR_REVIEW","INTEGRATING","RECONCILIATION_REQUIRED")) OR '+
+    'EXISTS(SELECT 1 FROM v7_git_jobs g WHERE g.agent_id=sibling.agent_id AND g.state IN ("RUNNING","NEEDS_RECONCILIATION")))) AS node_busy '+
+    'FROM v7_agents a JOIN v7_nodes n ON n.node_id=a.node_id JOIN v7_project_agents pa ON pa.agent_id=a.agent_id AND pa.project_id=? WHERE a.agent_id=? AND a.node_id=?',
+    [projectId,agentId,nodeId]);
+  const key_sha256=typeof a?.public_key_pem==='string'?digest(a.public_key_pem):null;
+  const blocked=assessCombinedQaDevice({row:a?{...a,key_sha256}:null,projectId,agentId,nodeId,
+    excludedNodes:manifest.excluded_combined_qa_node_ids,excludedAgents:manifest.candidates.map(x=>x.developer_agent_id!),
+    leadershipNodes:roles.map(x=>x.node_id)});
+  if(blocked.length)return fault(blocked[0],409);
+  await readyMaster(c,master.node_id,ld.master_agent_id,manifest.epoch);
+  return {boot_id:a.boot_id as string,key_sha256:key_sha256 as string};
+}
+function combinedGrantReply(g:CombinedGrant){
+  return {grant:g,manual_execution_authorized:false,automatic_execution_allowed:false,combined_qa_verified:false,merge_authorized:false};
+}
 async function ownerCommand(c:PoolConnection,actor:string,body:any,onFresh?:()=>void){
   const command=requireStr(body.command,40);
   const payload=body.payload||{};
@@ -881,6 +929,45 @@ async function ownerCommand(c:PoolConnection,actor:string,body:any,onFresh?:()=>
       await event(c,'PROVIDER_ATTEMPT_STATE',actor,Number(ld.epoch),ticketId,closed);
       result={ticket_id:ticketId,attempt_id:attemptId,state:'CLOSED',
         owner_review_recorded:true,automatic_execution_allowed:false,automatic_reassignment_allowed:false};
+    }else if(command==='AUTHORIZE_COMBINED_QA'){
+      if(actor!=='owner:web')return fault('COMBINED_QA_WEB_OWNER_REQUIRED',403);
+      if(!payload||Array.isArray(payload)||Object.keys(payload).sort().join('|')!==
+         'evidence_reviewed|image_sha256|local_proof|manifest_sha256|no_execution_confirmed|project_id|qa_agent_id|qa_node_id|ticket_ids'||
+         payload.evidence_reviewed!==true||payload.no_execution_confirmed!==true||
+         typeof payload.image_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(payload.image_sha256)||payload.image_sha256.length!==64||
+         typeof payload.manifest_sha256!=='string'||!(/^[a-f0-9]{64}$/).test(payload.manifest_sha256)||payload.manifest_sha256.length!==64||
+         Buffer.byteLength(JSON.stringify(payload.local_proof??null),'utf8')>16000)
+        return fault('COMBINED_QA_GRANT_INPUT_INVALID',400);
+      const projectId=requireId(payload.project_id),agentId=requireId(payload.qa_agent_id),nodeId=requireId(payload.qa_node_id);
+      let ids:string[];
+      try{ids=parseCombinedTicketIds(payload.ticket_ids);}catch{return fault('COMBINED_QA_GRANT_INPUT_INVALID',400);}
+      if(combinedGrantActive(await latestCombinedGrant(c)))return fault('COMBINED_QA_EXISTING_HOLD',409);
+      const review=await combinedQaSnapshot(c,projectId,ids,ld);
+      if(!review.manifest||review.manifest_sha256!==payload.manifest_sha256)return fault('COMBINED_QA_MANIFEST_STALE_OR_BLOCKED',409);
+      if(review.manifest.candidates.some(t=>t.individual_qa?.image_sha256!==payload.image_sha256))
+        return fault('COMBINED_QA_IMAGE_MISMATCH',409);
+      let proof:ReturnType<typeof validateCombinedLocalProof>;
+      try{proof=validateCombinedLocalProof(payload.local_proof,review.manifest,payload.manifest_sha256);}
+      catch{return fault('COMBINED_QA_LOCAL_PROOF_INVALID',400);}
+      const device=await requireCombinedQaDevice(c,ld,projectId,agentId,nodeId,review.manifest);
+      const g=authorizeCombinedGrant({grant_id:'combinedqa_'+crypto.randomUUID().replace(/-/g,''),project_id:projectId,ticket_ids:ids,
+        manifest_sha256:payload.manifest_sha256,...proof,image_sha256:payload.image_sha256,
+        qa_agent_id:agentId,qa_node_id:nodeId,qa_boot_id:device.boot_id,qa_key_sha256:device.key_sha256,epoch:Number(ld.epoch)},await dbNow(c));
+      await recordCombinedGrant(c,g,actor);result=combinedGrantReply(g);
+    }else if(command==='CANCEL_COMBINED_QA'||command==='CLOSE_COMBINED_QA'){
+      if(actor!=='owner:web')return fault('COMBINED_QA_WEB_OWNER_REQUIRED',403);
+      const close=command==='CLOSE_COMBINED_QA';
+      if(!payload||Array.isArray(payload)||Object.keys(payload).sort().join('|')!==
+         (close?'evidence_reviewed|grant_id|local_attempt_reconciled':'evidence_reviewed|grant_id')||
+         payload.evidence_reviewed!==true||(close&&payload.local_attempt_reconciled!==true))
+        return fault('COMBINED_QA_GRANT_INPUT_INVALID',400);
+      const grantId=requireId(payload.grant_id),prior=await latestCombinedGrant(c);
+      if(!prior||prior.grant_id!==grantId||prior.state!==(close?'START_RESERVED':'AUTHORIZED'))
+        return fault('COMBINED_QA_GRANT_TRANSITION_DENIED',409);
+      let g:CombinedGrant;
+      try{g=transitionCombinedGrant(prior,grantId,close?'CLOSED':'CANCELLED',await dbNow(c));}
+      catch{return fault('COMBINED_QA_GRANT_TRANSITION_DENIED',409);}
+      await recordCombinedGrant(c,g,actor);result=combinedGrantReply(g);
     }else if(command==='AUTHORIZE_WORKER_ASSIGNMENT'){
       if(actor!=='owner:web')fault('ASSIGNMENT_WEB_OWNER_REQUIRED',403);
       if(!payload||Array.isArray(payload)||Object.keys(payload).sort().join('|')!==
@@ -1034,15 +1121,7 @@ app.post('/v7/nodes/enroll',jsonRoute(async req=>{
 // Independent, Owner-initiated, read-only upstream ancestry review. No
 // DB transaction spans the GitHub reads; compare exact ledger before/after.
 // Read-only preparation manifest; no Git object construction, QA or merge.
-app.post('/v7/owner/combined-qa-review',jsonRoute(async req=>{
-  admin(req);const d=req.body;
-  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join('|')!=='project_id|ticket_ids')
-    return fault('COMBINED_QA_SELECTION_INVALID',400);
-  const projectId=requireId(d.project_id);
-  let ticketIds:string[];
-  try{ticketIds=parseCombinedTicketIds(d.ticket_ids);}catch{return fault('COMBINED_QA_SELECTION_INVALID',400);}
-  return transaction(async c=>{
-    const ld=await leader(c);
+async function combinedQaSnapshot(c:PoolConnection,projectId:string,ticketIds:string[],ld:any){
     const project=await one(c,'SELECT project_id,repository,base_branch,version FROM v7_projects WHERE project_id=? AND status="ACTIVE"',[projectId]);
     if(!project||project.project_id!==projectId)return fault('PROJECT_NOT_FOUND',404);
     const placeholders=ticketIds.map(()=>'?').join(',');
@@ -1079,8 +1158,68 @@ app.post('/v7/owner/combined-qa-review',jsonRoute(async req=>{
       observed_at_ms:await dbNow(c),...review};
     if(Buffer.byteLength(JSON.stringify(result),'utf8')>60000)return fault('COMBINED_QA_RESPONSE_LIMIT',423);
     return result;
+}
+app.post('/v7/owner/combined-qa-review',jsonRoute(async req=>{
+  admin(req);const d=req.body;
+  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join('|')!=='project_id|ticket_ids')
+    return fault('COMBINED_QA_SELECTION_INVALID',400);
+  const projectId=requireId(d.project_id);
+  let ticketIds:string[];
+  try{ticketIds=parseCombinedTicketIds(d.ticket_ids);}catch{return fault('COMBINED_QA_SELECTION_INVALID',400);}
+  return transaction(async c=>{
+    const ld=await leader(c);
+    return combinedQaSnapshot(c,projectId,ticketIds,ld);
   });
 }));
+app.get('/v7/owner/combined-qa-grant',jsonRoute(async req=>{
+  admin(req);return transaction(async c=>{
+    const ld=await leader(c),g=await latestCombinedGrant(c),now=await dbNow(c);
+    return {schema:'SUTRADHAR_COMBINED_QA_GRANT_REVIEW_V1',...combinedGrantReplyOrEmpty(g),
+      epoch:Number(ld.epoch),observed_at_ms:now,active:combinedGrantActive(g),
+      expired:g?.state==='AUTHORIZED'&&now>=g.expires_at_ms,
+      stale_epoch:g?.state==='AUTHORIZED'&&g.epoch!==Number(ld.epoch),read_only:true};
+  });
+}));
+function combinedGrantReplyOrEmpty(g:CombinedGrant|null){
+  return {grant:g,manual_execution_authorized:false,automatic_execution_allowed:false,combined_qa_verified:false,merge_authorized:false};
+}
+// Fixed signed action for checking or reserving a single start. No idempotent
+// success replay for reserve-start: inspect Owner ledger after lost response.
+for(const action of ['check','reserve-start'] as const){
+  app.post('/v7/combined-qa/grant/'+action,jsonRoute(async req=>{
+    const node=await nodeAuth(req),d=req.body;
+    if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join('|')!==
+       'agent_id|archive_sha256|expected_master_epoch|grant_id|image_sha256|manifest_sha256|project_id|proof_sha256'||
+       !Number.isSafeInteger(d.expected_master_epoch)||d.expected_master_epoch<1||
+       ![d.archive_sha256,d.image_sha256,d.manifest_sha256,d.proof_sha256].every(h=>typeof h==='string'&&h.length===64&&/^[a-f0-9]{64}$/.test(h)))
+      return fault('COMBINED_QA_GRANT_INPUT_INVALID',400);
+    const agentId=requireId(d.agent_id),projectId=requireId(d.project_id),grantId=requireId(d.grant_id);
+    return transaction(async c=>{
+      const ld=await leader(c);
+      await signedAgent(c,node.node_id,agentId,true);await requireNoNodeDrain(c,node.node_id);
+      const g=await latestCombinedGrant(c);
+      if(!g||g.grant_id!==grantId||g.project_id!==projectId||g.qa_agent_id!==agentId||g.qa_node_id!==node.node_id)
+        return fault('COMBINED_QA_GRANT_NOT_FOUND',404);
+      const current=await one(c,'SELECT node_id,boot_id,public_key_pem,state FROM v7_nodes WHERE node_id=?',[node.node_id]);
+      if(!current||current.node_id!==node.node_id||current.state!=='APPROVED'||current.public_key_pem!==node.public_key_pem)
+        return fault('COMBINED_QA_GRANT_DEVICE_MISMATCH',409);
+      const actual={grant_id:grantId,project_id:projectId,qa_agent_id:agentId,qa_node_id:node.node_id,
+        qa_boot_id:current.boot_id,qa_key_sha256:digest(current.public_key_pem),epoch:Number(ld.epoch),
+        manifest_sha256:d.manifest_sha256,proof_sha256:d.proof_sha256,archive_sha256:d.archive_sha256,image_sha256:d.image_sha256,now_ms:await dbNow(c)};
+      if(d.expected_master_epoch!==Number(ld.epoch))return fault('COMBINED_QA_GRANT_STALE',409);
+      const blocker=combinedGrantBlocker(g,actual);if(blocker)return fault(blocker,409);
+      const review=await combinedQaSnapshot(c,projectId,g.ticket_ids,ld);
+      if(!review.manifest||review.manifest_sha256!==g.manifest_sha256)return fault('COMBINED_QA_MANIFEST_STALE_OR_BLOCKED',409);
+      const device=await requireCombinedQaDevice(c,ld,projectId,agentId,node.node_id,review.manifest);
+      const final={...actual,qa_boot_id:device.boot_id,qa_key_sha256:device.key_sha256,now_ms:await dbNow(c)};
+      const finalBlocker=combinedGrantBlocker(g,final);if(finalBlocker)return fault(finalBlocker,409);
+      const state=action==='check'?g:transitionCombinedGrant(g,grantId,'START_RESERVED',final.now_ms);
+      if(action==='reserve-start')await recordCombinedGrant(c,state,agentId);
+      return {schema:'SUTRADHAR_COMBINED_QA_START_REVIEW_V1',...combinedGrantReply(state),
+        observed_at_ms:final.now_ms,read_only:action==='check',start_reserved:action==='reserve-start'};
+    });
+  }));
+}
 app.get('/v7/owner/upstream-baseline/:ticketId',jsonRoute(async req=>{
   admin(req);const ticketId=requireId(req.params.ticketId);
   const snapshot=()=>transaction(async c=>{
