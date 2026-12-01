@@ -2177,6 +2177,8 @@ app.post('/v7/tasks/claim',jsonRoute(async req=>{
         if(contractReservationConflicts(requested,declarations.get(other)??null))
           fault('SHARED_CONTRACT_CONFLICT',409);
       }
+      if(assignment?.state==='AUTHORIZED'&&await dbNow(c)>=assignment.expires_at_ms)
+        return fault('ASSIGNMENT_EXPIRED_OWNER_REVIEW_REQUIRED',409);
       for(const s of scope)await c.query('INSERT INTO v7_reservations(project_id,scope,ticket_id) VALUES(?,?,?)',[t.project_id,s,ticketId]);
       const leaseId=crypto.randomUUID();
       await c.query('INSERT INTO v7_leases(ticket_id,agent_id,epoch,lease_id,expires_at,revoked) VALUES(?,?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 600 SECOND),0) ON DUPLICATE KEY UPDATE agent_id=VALUES(agent_id),epoch=VALUES(epoch),lease_id=VALUES(lease_id),expires_at=VALUES(expires_at),revoked=0',
