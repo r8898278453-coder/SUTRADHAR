@@ -907,6 +907,42 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
             assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,image_sha256:h('wrong')})).code,409);
             assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,local_proof:{...local_proof,proof_sha256:h('wrong')}})).code,400);
             assert.equal((await command('AUTHORIZE_COMBINED_QA',{...payload,qa_agent_id:b.agent_id,qa_node_id:b.node_id})).code,409);
+            // The earlier maintenance fixture deliberately left this QA PC DRAINED.
+            // Prove the grant is rejected until the Owner cancels that exact fence.
+            const maintenanceDenied=await command('AUTHORIZE_COMBINED_QA',payload);
+            assert.equal(maintenanceDenied.code,409,JSON.stringify(maintenanceDenied.body));
+            assert.equal(maintenanceDenied.body.error_code,'COMBINED_QA_DEVICE_MAINTENANCE');
+            assert.equal((await grantStatus()).body.grant,null);
+            // Actual MySQL fencing: a formerly eligible idle PC cannot obtain
+            // a new task lease, while normal unrelated agents keep operating.
+            const blockedAvailability=await d.signed('/v7/tasks/available',undefined,'GET');
+            assert.equal(blockedAvailability.code,423);
+            assert.equal(blockedAvailability.body.error_code,'PC_MAINTENANCE_FENCED');
+            const blockedClaim=await d.signed('/v7/tasks/claim',{
+              request_id:'fenced_claim_'+(++count),agent_id:d.agent_id,
+              ticket_id:'ticket_qa_test',expected_master_epoch:Number(status.epoch)});
+            assert.equal(blockedClaim.code,423);
+            assert.equal(blockedClaim.body.error_code,'PC_MAINTENANCE_FENCED');
+            const canceled=await owner('CANCEL_PC_UPDATE',{plan_id:pilotPayload.plan_id});
+            assert.equal(canceled.state.state,'CANCELLED');
+            assert.equal(canceled.state.previously_fenced,true);
+            const afterCancel=await d.signed('/v7/nodes/maintenance',undefined,'GET');
+            assert.equal(afterCancel.code,200);
+            assert.equal(afterCancel.body.intent,null);
+            assert.equal(afterCancel.body.installer_execution_allowed,false);
+            const cancellationProof=await d.signed(recoveryPath,undefined,'GET');
+            assert.equal(cancellationProof.code,200,JSON.stringify(cancellationProof.body));
+            assert.equal(cancellationProof.body.node_id,d.node_id);
+            assert.equal(cancellationProof.body.plan_id,pilotPayload.plan_id);
+            assert.equal(cancellationProof.body.wave_id,pilotPayload.wave_id);
+            assert.equal(cancellationProof.body.offer_sha256,pilotPayload.offer_sha256);
+            assert.equal(cancellationProof.body.state,'CANCELLED');
+            assert.equal(cancellationProof.body.cancellation_verified,true);
+            assert.equal(cancellationProof.body.any_active_fence,false);
+            assert.equal(cancellationProof.body.any_active_maintenance_intent,false);
+            assert.equal(cancellationProof.body.local_hold_release_allowed,false);
+            assert.equal(cancellationProof.body.installer_execution_allowed,false);
+            // Only after explicit cancellation can this fixture authorize combined QA.
             const req='combined_grant_fixture_exact_'+(++count);
             const granted=await command('AUTHORIZE_COMBINED_QA',payload,req);
             assert.equal(granted.code,200,JSON.stringify(granted.body));assert.equal(granted.body.state.grant.state,'AUTHORIZED');
@@ -1059,35 +1095,6 @@ test('v7 MySQL HTTP post-bootstrap election, signed enrollment, replay, takeover
 
       }finally{await db.end();}
     }
-    // Actual MySQL fencing: a formerly eligible idle PC cannot obtain
-    // a new task lease, while normal unrelated agents keep operating.
-    const blockedAvailability=await d.signed('/v7/tasks/available',undefined,'GET');
-    assert.equal(blockedAvailability.code,423);
-    assert.equal(blockedAvailability.body.error_code,'PC_MAINTENANCE_FENCED');
-    const blockedClaim=await d.signed('/v7/tasks/claim',{
-      request_id:'fenced_claim_'+(++count),agent_id:d.agent_id,
-      ticket_id:'ticket_qa_test',expected_master_epoch:Number(status.epoch)});
-    assert.equal(blockedClaim.code,423);
-    assert.equal(blockedClaim.body.error_code,'PC_MAINTENANCE_FENCED');
-    const canceled=await owner('CANCEL_PC_UPDATE',{plan_id:pilotPayload.plan_id});
-    assert.equal(canceled.state.state,'CANCELLED');
-    assert.equal(canceled.state.previously_fenced,true);
-    const afterCancel=await d.signed('/v7/nodes/maintenance',undefined,'GET');
-    assert.equal(afterCancel.code,200);
-    assert.equal(afterCancel.body.intent,null);
-    assert.equal(afterCancel.body.installer_execution_allowed,false);
-    const cancellationProof=await d.signed(recoveryPath,undefined,'GET');
-    assert.equal(cancellationProof.code,200,JSON.stringify(cancellationProof.body));
-    assert.equal(cancellationProof.body.node_id,d.node_id);
-    assert.equal(cancellationProof.body.plan_id,pilotPayload.plan_id);
-    assert.equal(cancellationProof.body.wave_id,pilotPayload.wave_id);
-    assert.equal(cancellationProof.body.offer_sha256,pilotPayload.offer_sha256);
-    assert.equal(cancellationProof.body.state,'CANCELLED');
-    assert.equal(cancellationProof.body.cancellation_verified,true);
-    assert.equal(cancellationProof.body.any_active_fence,false);
-    assert.equal(cancellationProof.body.any_active_maintenance_intent,false);
-    assert.equal(cancellationProof.body.local_hold_release_allowed,false);
-    assert.equal(cancellationProof.body.installer_execution_allowed,false);
     // A second, real disposable MySQL case: graceful draining preserves
     // work already claimed, blocks fresh claims, then finalizes only after
     // the old work is submitted and its lease is no longer live.
