@@ -1,0 +1,50 @@
+name: Desktop dependency repair evidence
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify original committed lockfiles
+        run: node scripts/release/verify-dependency-locks.cjs
+      - name: Propose compatible lock-only repair without scripts
+        shell: bash
+        run: |
+          set -eu
+          cp apps/desktop/package.json "$RUNNER_TEMP/desktop-manifest-before.json"
+          cp apps/desktop/package-lock.json "$RUNNER_TEMP/desktop-lock-before.json"
+          set +e
+          npm audit fix --prefix apps/desktop --package-lock-only --ignore-scripts --no-fund --audit-level=high
+          repair_rc=$?
+          set -e
+          echo "REPAIR_EXIT_CODE=$repair_rc"
+          cmp apps/desktop/package.json "$RUNNER_TEMP/desktop-manifest-before.json"
+          node scripts/release/verify-dependency-locks.cjs
+          node - <<'NODE'
+          const fs=require('node:fs'),crypto=require('node:crypto');
+          const old=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/desktop-lock-before.json','utf8'));
+          const raw=fs.readFileSync('apps/desktop/package-lock.json','utf8'),next=JSON.parse(raw);
+          const changes=[];
+          for(const k of [...new Set([...Object.keys(old.packages),...Object.keys(next.packages)])].sort()){
+            if(JSON.stringify(old.packages[k])!==JSON.stringify(next.packages[k]))
+              changes.push({path:k,before:old.packages[k]??null,after:next.packages[k]??null});
+          }
+          const withoutPackages=x=>Object.fromEntries(Object.entries(x).filter(([k])=>k!=='packages'));
+          if(JSON.stringify(withoutPackages(old))!==JSON.stringify(withoutPackages(next)))throw Error('NON_PACKAGE_LOCK_METADATA_CHANGED');
+          if(changes.length>50||Buffer.byteLength(JSON.stringify(changes))>40000)throw Error('REVIEW_DIFF_TOO_LARGE');
+          console.log('REVIEW_LOCK_DELTA='+JSON.stringify(changes));
+          console.log('REVIEW_LOCK_SHA256='+crypto.createHash('sha256').update(JSON.stringify(next)).digest('hex'));
+          NODE
+          npm audit --prefix apps/desktop --audit-level=high --no-fund
+      - name: Clarify candidate status
+        if: always()
+        run: echo 'Candidate evidence only. No source update, push, signing, publish, or production approval.'
